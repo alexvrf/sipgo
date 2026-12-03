@@ -406,18 +406,28 @@ func (s *DialogServerSession) WriteBye(ctx context.Context, bye *sip.Request) er
 	}
 	defer tx.Terminate() // Terminates current transaction
 
-	// Wait 200
-	select {
-	case res := <-tx.Responses():
-		if res.StatusCode != 200 {
-			return ErrDialogResponse{res}
+	// Wait for the final response. A provisional one only moves the
+	// transaction to Proceeding (RFC 3261 17.1.2.2), and a server may send
+	// 100 to a non-INVITE request (RFC 4320 4.1): taking it for the outcome
+	// reports a failure that did not happen and terminates the transaction,
+	// so the final response — a 500 the caller may retry after, among
+	// others (RFC 3261 21.5.1) — is never read.
+	for {
+		select {
+		case res := <-tx.Responses():
+			if res.IsProvisional() {
+				continue
+			}
+			if res.StatusCode != 200 {
+				return ErrDialogResponse{res}
+			}
+			s.setState(sip.DialogStateEnded)
+			return nil
+		case <-tx.Done():
+			return tx.Err()
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		s.setState(sip.DialogStateEnded)
-		return nil
-	case <-tx.Done():
-		return tx.Err()
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
