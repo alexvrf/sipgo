@@ -36,9 +36,12 @@ type Dialog struct {
 	lastCSeqNo   atomic.Uint32
 	remoteCSeqNo atomic.Uint32
 
-	// InviteResponse is last response received or sent. It is not thread safe!
-	// Use it only as read only and do not change values
-	InviteResponse *sip.Response
+	// inviteResponse is the last response to the INVITE, received or sent.
+	// One goroutine writes it (WaitAnswer, WriteResponse) while another
+	// builds an in-dialog request from it (buildReq): a B2BUA relays a
+	// response on one leg while it sends UPDATE, INFO or BYE on the other.
+	// It is an atomic pointer read through LoadInviteResponse.
+	inviteResponse atomic.Pointer[sip.Response]
 
 	state atomic.Int32
 
@@ -46,6 +49,16 @@ type Dialog struct {
 	cancel context.CancelCauseFunc
 
 	onStatePointer atomic.Pointer[DialogStateFn]
+}
+
+// LoadInviteResponse is the last response to the INVITE, received or sent,
+// nil while there was none. Every call may give a newer response, so a
+// caller that reads several things of it takes it once and reads them from
+// what it got.
+//
+// The response is not copied: do not change it after WriteResponse.
+func (d *Dialog) LoadInviteResponse() *sip.Response {
+	return d.inviteResponse.Load()
 }
 
 // Init setups dialog state
