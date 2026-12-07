@@ -152,7 +152,7 @@ func TestIntegrationDialog(t *testing.T) {
 				Password: auth.Password,
 			})
 			require.NoError(t, err)
-			require.Equal(t, sip.StatusOK, sess.InviteResponse.StatusCode)
+			require.Equal(t, sip.StatusOK, sess.LoadInviteResponse().StatusCode)
 
 			// ACK
 			t.Log("UAC: ACK")
@@ -174,7 +174,7 @@ func TestIntegrationDialog(t *testing.T) {
 				Password: auth.Password,
 			})
 			require.NoError(t, err)
-			require.Equal(t, sip.StatusOK, sess.InviteResponse.StatusCode)
+			require.Equal(t, sip.StatusOK, sess.LoadInviteResponse().StatusCode)
 
 			// ACK
 			t.Log("UAC: ACK")
@@ -282,7 +282,7 @@ func TestIntegrationDialogBrokenUAC(t *testing.T) {
 
 			err = sess.WaitAnswer(ctx, AnswerOptions{})
 			require.NoError(t, err)
-			require.Equal(t, sip.StatusOK, sess.InviteResponse.StatusCode)
+			require.Equal(t, sip.StatusOK, sess.LoadInviteResponse().StatusCode)
 
 			// ACK
 			t.Log("UAC: ACK")
@@ -304,11 +304,11 @@ func TestIntegrationDialogBrokenUAC(t *testing.T) {
 
 			err = sess.WaitAnswer(ctx, AnswerOptions{})
 			require.NoError(t, err)
-			require.Equal(t, sip.StatusOK, sess.InviteResponse.StatusCode)
+			require.Equal(t, sip.StatusOK, sess.LoadInviteResponse().StatusCode)
 
 			// ACK
 			t.Log("UAC: ACK")
-			sess.InviteResponse.Contact().Address.Host = "nodestination.dst"
+			sess.LoadInviteResponse().Contact().Address.Host = "nodestination.dst"
 			ctx, _ := context.WithTimeout(context.Background(), 1*time.Millisecond)
 			err = sess.Ack(ctx)
 			require.Error(t, err)
@@ -401,7 +401,7 @@ func TestIntegrationDialogCancel(t *testing.T) {
 			return nil
 		}})
 		require.ErrorIs(t, err, context.Canceled)
-		assert.EqualValues(t, 487, sess.InviteResponse.StatusCode)
+		assert.EqualValues(t, 487, sess.LoadInviteResponse().StatusCode)
 	}
 
 	wg.Wait()

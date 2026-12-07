@@ -98,7 +98,7 @@ func (s *DialogServerSession) WriteRequest(req *sip.Request) error {
 func (s *DialogServerSession) buildReq(req *sip.Request) {
 	// Keep any request inside dialog
 	mustHaveHeaders := make([]sip.Header, 0, 5)
-	if h, invH := req.From(), s.InviteResponse; h == nil && invH != nil {
+	if h, invH := req.From(), s.LoadInviteResponse(); h == nil && invH != nil {
 		hh := invH.To().AsFrom()
 		mustHaveHeaders = append(mustHaveHeaders, &hh)
 	}
@@ -266,7 +266,7 @@ func (s *DialogServerSession) WriteResponse(res *sip.Response) error {
 		res.AppendHeader(&s.ua.ContactHDR)
 	}
 
-	s.Dialog.InviteResponse = res
+	s.Dialog.inviteResponse.Store(res)
 
 	// Do we have cancel in meantime
 	select {
@@ -375,7 +375,7 @@ func (s *DialogServerSession) WriteBye(ctx context.Context, bye *sip.Request) er
 	// 	return nil
 	// }
 
-	res := s.Dialog.InviteResponse
+	res := s.Dialog.LoadInviteResponse()
 
 	if !res.IsSuccess() {
 		return fmt.Errorf("can not send bye on NON success response")
