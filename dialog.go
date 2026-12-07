@@ -56,10 +56,7 @@ type Dialog struct {
 // caller that reads several things of it takes it once and reads them from
 // what it got.
 //
-// The response is not copied. A response written through WriteResponse
-// without a Server header gets one from the transaction while it is sent
-// (RFC 3261 20.35, WithUserAgentHeader): a reader that goes over all of its
-// headers at that time sets Server itself before writing it.
+// The response is not copied: do not change it after WriteResponse.
 func (d *Dialog) LoadInviteResponse() *sip.Response {
 	return d.inviteResponse.Load()
 }
