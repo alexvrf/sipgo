@@ -66,6 +66,41 @@ func TestParseHeaders(t *testing.T) {
 			assert.Equal(t, "UDP", via.Transport)
 		})
 
+		// Via = ( "Via" / "v" ) HCOLON via-parm *(COMMA via-parm)
+		// (RFC 3261 25.1, 7.3.1). A via-parm without params before the
+		// comma used to swallow the rest of the header into its host, or
+		// drop it after an IPv6 literal.
+		t.Run("CommaWithoutParams", func(t *testing.T) {
+			type sentBy struct {
+				host string
+				port int
+			}
+			cases := []struct {
+				name   string
+				header string
+				want   []sentBy
+			}{
+				{"host", "Via: SIP/2.0/UDP 10.0.0.1 ,SIP/2.0/UDP 10.0.0.2", []sentBy{{"10.0.0.1", 0}, {"10.0.0.2", 0}}},
+				{"host_port", "Via: SIP/2.0/UDP 10.0.0.1:5060, SIP/2.0/UDP 10.0.0.2:5070;branch=z9hG4bK2", []sentBy{{"10.0.0.1", 5060}, {"10.0.0.2", 5070}}},
+				{"ipv6", "Via: SIP/2.0/UDP [2001:db8::1],SIP/2.0/UDP 10.0.0.2", []sentBy{{"2001:db8::1", 0}, {"10.0.0.2", 0}}},
+				{"ipv6_port", "Via: SIP/2.0/UDP [2001:db8::1]:5060,SIP/2.0/TCP [2001:db8::2]", []sentBy{{"2001:db8::1", 5060}, {"2001:db8::2", 0}}},
+				{"three", "Via: SIP/2.0/UDP a.example.com,SIP/2.0/UDP b.example.com:5070,SIP/2.0/UDP c.example.com", []sentBy{{"a.example.com", 0}, {"b.example.com", 5070}, {"c.example.com", 0}}},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					out, err := parser.headersParsers.ParseHeader(nil, []byte(tc.header))
+					require.NoError(t, err)
+					require.Len(t, out, len(tc.want))
+					for i, h := range out {
+						via, ok := h.(*ViaHeader)
+						require.True(t, ok, "expected ViaHeader, got %T", h)
+						assert.Equal(t, tc.want[i].host, via.Host, "host mismatch in value %d", i+1)
+						assert.Equal(t, tc.want[i].port, via.Port, "port mismatch in value %d", i+1)
+					}
+				})
+			}
+		})
+
 		t.Run("IPv6", func(t *testing.T) {
 			// Issue surfaced as livekit/sip#640: viaStateHost previously
 			// walked colons greedily and confused IPv6 separators with the

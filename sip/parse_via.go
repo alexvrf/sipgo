@@ -90,8 +90,9 @@ func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
 			return nil, 0, nil
 		}
 		if rest[0] == ':' {
-			// Optional port follows the IPv6 literal.
-			endIdx := strings.IndexByte(rest, ';')
+			// Optional port follows the IPv6 literal, then params or the
+			// next via-parm (COMMA, RFC 3261 7.3.1).
+			endIdx := strings.IndexAny(rest, ";,")
 			var portStr string
 			if endIdx < 0 {
 				portStr = rest[1:]
@@ -106,10 +107,19 @@ func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
 			if endIdx < 0 {
 				return nil, 0, nil
 			}
+			if rest[endIdx] == ',' {
+				return nil, baseOff + endIdx, errComaDetected(baseOff + endIdx)
+			}
 			return viaStateParams, baseOff + endIdx + 1, nil
 		}
 		if rest[0] == ';' {
 			return viaStateParams, baseOff + 1, nil
+		}
+		// COMMA separates via-parm values (RFC 3261 25.1, 7.3.1). With no
+		// params before it, it used to hit the unexpected-character bail
+		// below, and the next value was silently dropped.
+		if rest[0] == ',' {
+			return nil, baseOff, errComaDetected(baseOff)
 		}
 		// Unexpected character right after the IPv6 literal; bail
 		// without producing an error to keep behavior consistent with
@@ -120,11 +130,18 @@ func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
 	var colonInd int
 	var endIndex int = len(s)
 	var err error
+	// A comma with no params before it ends the via-parm (RFC 3261 25.1,
+	// 7.3.1). It used to become part of the host, together with the rest
+	// of the header.
+	comma := false
 loop:
 	for i, c := range s {
 		switch c {
 		case ';':
 			endIndex = i
+			break loop
+		case ',':
+			endIndex, comma = i, true
 			break loop
 		case ':':
 			colonInd = i
@@ -142,6 +159,9 @@ loop:
 		h.Host = strings.TrimSpace(s[:endIndex])
 	}
 
+	if comma {
+		return nil, endIndex, errComaDetected(endIndex)
+	}
 	if endIndex == len(s) {
 		return nil, 0, nil
 	}
