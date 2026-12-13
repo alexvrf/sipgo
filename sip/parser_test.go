@@ -112,6 +112,48 @@ func TestParseHeaders(t *testing.T) {
 				})
 			}
 		})
+
+		// IPv6reference = "[" IPv6address "]" (RFC 3261 25.1, RFC 5954 4.1):
+		// anything else between the brackets became the host, and the
+		// builder wrote it back without brackets, so the Via did not parse
+		// again. A character after the bracket cut the parse short silently.
+		t.Run("IPv6ReferenceRejected", func(t *testing.T) {
+			for _, sentBy := range []string{
+				"[]", "[ ]", "[a:b]:5060", "[1::2::3]", "[fe80::1%eth0]",
+				"[10.0.0.1]", "[ ::1 ]", "[[a]", "[a,b]", "[,]",
+				"[2001:db8::1]x;branch=z9hG4bK1", "[::1]]",
+			} {
+				t.Run(sentBy, func(t *testing.T) {
+					_, err := parser.headersParsers.ParseHeader(nil, []byte("Via: SIP/2.0/UDP "+sentBy))
+					require.Error(t, err)
+				})
+			}
+		})
+
+		// An IPv4 tail is a legal IPv6address (RFC 5954 4.1), and the
+		// builder must put the brackets back: uriIP() left out an address
+		// that net.IP maps to IPv4, and the Via did not parse again.
+		t.Run("IPv6ReferenceRoundTrip", func(t *testing.T) {
+			cases := []struct{ sentBy, host string }{
+				{"[::ffff:10.0.0.1]:5060", "::ffff:10.0.0.1"},
+				{"[::ffff:a00:1]", "::ffff:a00:1"},
+				{"[::10.0.0.1]", "::10.0.0.1"},
+				{"[2001:DB8::1]", "2001:DB8::1"},
+			}
+			for _, tc := range cases {
+				t.Run(tc.sentBy, func(t *testing.T) {
+					header := "Via: SIP/2.0/UDP " + tc.sentBy + ";branch=z9hG4bK1"
+					for pass := 1; pass <= 2; pass++ {
+						h := testParseHeader(t, parser, header)
+						via, ok := h.(*ViaHeader)
+						require.True(t, ok, "expected ViaHeader, got %T", h)
+						assert.Equal(t, tc.host, via.Host, "host mismatch, pass %d", pass)
+						header = "Via: " + via.Value()
+						assert.Contains(t, header, " "+tc.sentBy+";", "brackets lost, pass %d", pass)
+					}
+				})
+			}
+		})
 	})
 
 	t.Run("ToHeader", func(t *testing.T) {
