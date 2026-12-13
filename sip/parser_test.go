@@ -66,6 +66,31 @@ func TestParseHeaders(t *testing.T) {
 			assert.Equal(t, "UDP", via.Transport)
 		})
 
+		// A host without brackets is a hostname or an IPv4address (RFC 3261
+		// 25.1). It used to be trimmed of any Unicode space, so after a
+		// vertical tab "[" became a plain host, and the built Via did not
+		// parse again; spaces and other characters inside it went through.
+		t.Run("HostCharsRejected", func(t *testing.T) {
+			for _, sentBy := range []string{
+				"\v[", "\f[", "\u00a0[", "\u0085[", "\v]", "a\v[",
+				"\v10.0.0.1;branch=z9hG4bK1", "a b;branch=z9hG4bK1",
+				"a\tb:5060", "a@b;branch=z9hG4bK1", ";branch=z9hG4bK1",
+			} {
+				t.Run(fmt.Sprintf("%q", sentBy), func(t *testing.T) {
+					_, err := parser.headersParsers.ParseHeader(nil, []byte("Via: SIP/2.0/UDP "+sentBy))
+					require.Error(t, err)
+				})
+			}
+		})
+
+		t.Run("HostCharsAccepted", func(t *testing.T) {
+			h := testParseHeader(t, parser, "Via: SIP/2.0/UDP host_1.e-x.com:5060;branch=z9hG4bK1")
+			via, ok := h.(*ViaHeader)
+			require.True(t, ok, "expected ViaHeader, got %T", h)
+			assert.Equal(t, "host_1.e-x.com", via.Host)
+			assert.Equal(t, 5060, via.Port)
+		})
+
 		t.Run("IPv6", func(t *testing.T) {
 			// Issue surfaced as livekit/sip#640: viaStateHost previously
 			// walked colons greedily and confused IPv6 separators with the

@@ -137,9 +137,17 @@ loop:
 		if err != nil {
 			return nil, 0, nil
 		}
-		h.Host = strings.TrimSpace(s[:colonInd])
+		h.Host = strings.Trim(s[:colonInd], " \t")
 	} else {
-		h.Host = strings.TrimSpace(s[:endIndex])
+		h.Host = strings.Trim(s[:endIndex], " \t")
+	}
+
+	// A host without brackets is a hostname or an IPv4address (RFC 3261
+	// 25.1), with only the SP and HTAB of SWS around it. The host used to
+	// be trimmed of any Unicode space, so after a vertical tab "[" became
+	// the start of a plain host, and the built Via did not parse again.
+	if !isViaHostname(h.Host) {
+		return nil, 0, errors.New("Malformed host in Via header")
 	}
 
 	if endIndex == len(s) {
@@ -148,6 +156,25 @@ loop:
 
 	// return nil, "", nil
 	return viaStateParams, endIndex + 1, nil
+}
+
+// isViaHostname reports whether s is made of the characters of hostname
+// and IPv4address (RFC 3261 25.1): letters, digits, '-' and '.', plus '_',
+// which the grammar lacks but live peers use in host names.
+func isViaHostname(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case c == '-', c == '.', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func viaStateParams(h *ViaHeader, s string) (viaFSM, int, error) {
