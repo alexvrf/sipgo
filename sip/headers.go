@@ -927,7 +927,9 @@ func (h *ViaHeader) valueStringWrite(buffer io.StringWriter) {
 	buffer.WriteString("/")
 	buffer.WriteString(h.Transport)
 	buffer.WriteString(" ")
-	buffer.WriteString(uriIP(h.Host))
+	// Brackets for any host with a colon (RFC 3261 25.1, RFC 5954 4.1):
+	// uriIP() left out an IPv4 tail, and the Via did not parse again.
+	buffer.WriteString(viaHostText(h.Host))
 
 	if h.Port > 0 {
 		buffer.WriteString(":")

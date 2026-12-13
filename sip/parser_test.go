@@ -112,6 +112,72 @@ func TestParseHeaders(t *testing.T) {
 				})
 			}
 		})
+
+		// IPv6reference = "[" IPv6address "]" (RFC 3261 25.1, RFC 5954 4.1):
+		// anything else between the brackets became the host, and the
+		// builder wrote it back without brackets, so the Via did not parse
+		// again. A character after the bracket cut the parse short silently.
+		t.Run("IPv6ReferenceRejected", func(t *testing.T) {
+			for _, sentBy := range []string{
+				"[]", "[ ]", "[a:b]:5060", "[1::2::3]", "[fe80::1%eth0]",
+				"[10.0.0.1]", "[ ::1 ]", "[[a]", "[a,b]", "[,]",
+				"[2001:db8::1]x;branch=z9hG4bK1", "[::1]]",
+			} {
+				t.Run(sentBy, func(t *testing.T) {
+					_, err := parser.headersParsers.ParseHeader(nil, []byte("Via: SIP/2.0/UDP "+sentBy))
+					require.Error(t, err)
+				})
+			}
+		})
+
+		// A host without brackets has no colon (RFC 3261 25.1). The builder
+		// brackets any host with a colon as an IPv6 address, so such a host
+		// would come back as [a:b] and not parse again.
+		t.Run("ColonInPlainHostRejected", func(t *testing.T) {
+			for _, sentBy := range []string{":", ":5060", "a:b:5060", ":a:5060"} {
+				t.Run(sentBy, func(t *testing.T) {
+					_, err := parser.headersParsers.ParseHeader(nil, []byte("Via: SIP/2.0/UDP "+sentBy))
+					require.Error(t, err)
+				})
+			}
+		})
+
+		// An IPv4 tail is a legal IPv6address (RFC 5954 4.1), and the
+		// builder must put the brackets back: uriIP() left out an address
+		// that net.IP maps to IPv4, and the Via did not parse again.
+		t.Run("IPv6ReferenceRoundTrip", func(t *testing.T) {
+			cases := []struct{ sentBy, host string }{
+				{"[::ffff:10.0.0.1]:5060", "::ffff:10.0.0.1"},
+				{"[::ffff:a00:1]", "::ffff:a00:1"},
+				{"[::10.0.0.1]", "::10.0.0.1"},
+				{"[2001:DB8::1]", "2001:DB8::1"},
+			}
+			for _, tc := range cases {
+				t.Run(tc.sentBy, func(t *testing.T) {
+					header := "Via: SIP/2.0/UDP " + tc.sentBy + ";branch=z9hG4bK1"
+					for pass := 1; pass <= 2; pass++ {
+						h := testParseHeader(t, parser, header)
+						via, ok := h.(*ViaHeader)
+						require.True(t, ok, "expected ViaHeader, got %T", h)
+						assert.Equal(t, tc.host, via.Host, "host mismatch, pass %d", pass)
+						header = "Via: " + via.Value()
+						assert.Contains(t, header, " "+tc.sentBy+";", "brackets lost, pass %d", pass)
+					}
+				})
+			}
+
+			// A host the sender wrote in brackets, as WithClientHostname("[::1]")
+			// gives it, is written as is: a second pair would not parse.
+			t.Run("sender_bracketed", func(t *testing.T) {
+				via := &ViaHeader{ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP", Host: "[2001:db8::1]", Port: 5060}
+				require.Equal(t, "SIP/2.0/UDP [2001:db8::1]:5060", via.Value())
+				h := testParseHeader(t, parser, "Via: "+via.Value()+";branch=z9hG4bK1")
+				parsed, ok := h.(*ViaHeader)
+				require.True(t, ok, "expected ViaHeader, got %T", h)
+				assert.Equal(t, "2001:db8::1", parsed.Host)
+				assert.Equal(t, 5060, parsed.Port)
+			})
+		})
 	})
 
 	t.Run("ToHeader", func(t *testing.T) {
