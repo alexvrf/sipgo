@@ -165,6 +165,18 @@ func TestParseHeaders(t *testing.T) {
 					}
 				})
 			}
+
+			// A host the sender wrote in brackets, as WithClientHostname("[::1]")
+			// gives it, is written as is: a second pair would not parse.
+			t.Run("sender_bracketed", func(t *testing.T) {
+				via := &ViaHeader{ProtocolName: "SIP", ProtocolVersion: "2.0", Transport: "UDP", Host: "[2001:db8::1]", Port: 5060}
+				require.Equal(t, "SIP/2.0/UDP [2001:db8::1]:5060", via.Value())
+				h := testParseHeader(t, parser, "Via: "+via.Value()+";branch=z9hG4bK1")
+				parsed, ok := h.(*ViaHeader)
+				require.True(t, ok, "expected ViaHeader, got %T", h)
+				assert.Equal(t, "2001:db8::1", parsed.Host)
+				assert.Equal(t, 5060, parsed.Port)
+			})
 		})
 	})
 

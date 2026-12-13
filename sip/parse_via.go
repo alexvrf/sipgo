@@ -182,8 +182,11 @@ func isViaIPv6(s string) bool {
 // with a colon is an IPv6 address and goes in brackets, whatever net.IP
 // makes of it. uriIP() left out addresses with an IPv4 tail that net.IP
 // maps to IPv4 (::ffff:10.0.0.1), and such a Via did not parse again.
+// A host the sender already wrote in brackets (WithClientHostname("[::1]"))
+// is written as is, as uriIP() did: parsing never yields one, and a second
+// pair of brackets would not parse.
 func viaHostText(host string) string {
-	if strings.IndexByte(host, ':') >= 0 {
+	if strings.IndexByte(host, ':') >= 0 && !strings.HasPrefix(host, "[") {
 		return "[" + host + "]"
 	}
 	return host
