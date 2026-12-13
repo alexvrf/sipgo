@@ -130,6 +130,18 @@ func TestParseHeaders(t *testing.T) {
 			}
 		})
 
+		// A host without brackets has no colon (RFC 3261 25.1). The builder
+		// brackets any host with a colon as an IPv6 address, so such a host
+		// would come back as [a:b] and not parse again.
+		t.Run("ColonInPlainHostRejected", func(t *testing.T) {
+			for _, sentBy := range []string{":", ":5060", "a:b:5060", ":a:5060"} {
+				t.Run(sentBy, func(t *testing.T) {
+					_, err := parser.headersParsers.ParseHeader(nil, []byte("Via: SIP/2.0/UDP "+sentBy))
+					require.Error(t, err)
+				})
+			}
+		})
+
 		// An IPv4 tail is a legal IPv6address (RFC 5954 4.1), and the
 		// builder must put the brackets back: uriIP() left out an address
 		// that net.IP maps to IPv4, and the Via did not parse again.

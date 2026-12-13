@@ -155,6 +155,13 @@ loop:
 		h.Host = strings.TrimSpace(s[:endIndex])
 	}
 
+	// No colon in a host without brackets (RFC 3261 25.1): a:b:5060 made
+	// the host a:b, and the builder, which brackets any host with a colon
+	// as an IPv6 address, would write it back as [a:b].
+	if strings.IndexByte(h.Host, ':') >= 0 {
+		return nil, 0, errors.New("Malformed host in Via header")
+	}
+
 	if endIndex == len(s) {
 		return nil, 0, nil
 	}
