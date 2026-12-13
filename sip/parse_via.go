@@ -86,6 +86,13 @@ func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
 
 		rest := s[closeIdx+1:]
 		baseOff := closeIdx + 1
+		// COLON = SWS ":" SWS and SEMI = SWS ";" SWS (RFC 3261 25.1): the
+		// whitespace after the bracket belongs to the separator. It used to
+		// hit the unexpected-character bail below, and the port and the
+		// branch were silently dropped.
+		if sws := len(rest) - len(strings.TrimLeft(rest, " \t")); sws > 0 {
+			rest, baseOff = rest[sws:], baseOff+sws
+		}
 		if len(rest) == 0 {
 			return nil, 0, nil
 		}
@@ -133,7 +140,9 @@ loop:
 	}
 
 	if colonInd > 0 {
-		h.Port, err = strconv.Atoi(s[colonInd+1 : endIndex])
+		// Whitespace around the port belongs to the separators, COLON
+		// before it and SEMI after it (RFC 3261 25.1), not to the port.
+		h.Port, err = strconv.Atoi(strings.Trim(s[colonInd+1:endIndex], " \t"))
 		if err != nil {
 			return nil, 0, nil
 		}
