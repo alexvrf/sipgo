@@ -66,6 +66,35 @@ func TestParseHeaders(t *testing.T) {
 			assert.Equal(t, "UDP", via.Transport)
 		})
 
+		// COLON = SWS ":" SWS and SEMI = SWS ";" SWS (RFC 3261 25.1): the
+		// whitespace belongs to the separators. After an IPv6 literal it cut
+		// the parse short and dropped the port and the branch; after a plain
+		// host's port it made the port unparsable, and the host was lost.
+		t.Run("SWSAroundSeparators", func(t *testing.T) {
+			cases := []struct {
+				name     string
+				header   string
+				wantHost string
+				wantPort int
+			}{
+				{"ipv6_space_before_semi", "Via: SIP/2.0/UDP [2001:db8::1] ;branch=z9hG4bK1", "2001:db8::1", 0},
+				{"ipv6_spaces_around_colon_and_semi", "Via: SIP/2.0/UDP [2001:db8::1] : 5060 ;branch=z9hG4bK1", "2001:db8::1", 5060},
+				{"ipv6_tabs_around_colon_and_semi", "Via: SIP/2.0/UDP [2001:db8::1]\t:\t5060\t;\tbranch=z9hG4bK1", "2001:db8::1", 5060},
+				{"host_spaces_around_colon", "Via: SIP/2.0/UDP 10.0.0.1 : 5060;branch=z9hG4bK1", "10.0.0.1", 5060},
+				{"host_space_before_semi", "Via: SIP/2.0/UDP 10.0.0.1:5060 ;branch=z9hG4bK1", "10.0.0.1", 5060},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					h := testParseHeader(t, parser, tc.header)
+					via, ok := h.(*ViaHeader)
+					require.True(t, ok, "expected ViaHeader, got %T", h)
+					assert.Equal(t, tc.wantHost, via.Host, "host mismatch")
+					assert.Equal(t, tc.wantPort, via.Port, "port mismatch")
+					assert.Equal(t, "z9hG4bK1", via.Params.GetOr("branch", ""), "branch lost")
+				})
+			}
+		})
+
 		t.Run("IPv6", func(t *testing.T) {
 			// Issue surfaced as livekit/sip#640: viaStateHost previously
 			// walked colons greedily and confused IPv6 separators with the
