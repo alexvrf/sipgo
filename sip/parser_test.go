@@ -99,6 +99,22 @@ func TestParseHeaders(t *testing.T) {
 					wantPort:  5060,
 					wantTrans: "UDP",
 				},
+				{
+					// via-parm = sent-protocol LWS sent-by (RFC 3261 25.1):
+					// LWS may be more than one whitespace character.
+					name:      "lws_before_host",
+					header:    "Via: SIP/2.0/TCP  [2001:67c:b0c:5::192]:5060;branch=z9hG4bKB5mrcD1BXK68a",
+					wantHost:  "2001:67c:b0c:5::192",
+					wantPort:  5060,
+					wantTrans: "TCP",
+				},
+				{
+					name:      "space_and_tab_before_host",
+					header:    "Via: SIP/2.0/UDP \t[::1]:5060;branch=z9hG4bK1234",
+					wantHost:  "::1",
+					wantPort:  5060,
+					wantTrans: "UDP",
+				},
 			}
 
 			for _, tc := range cases {
@@ -111,6 +127,14 @@ func TestParseHeaders(t *testing.T) {
 					assert.Equal(t, tc.wantTrans, via.Transport, "transport mismatch")
 				})
 			}
+
+			// The bracket after extra LWS must still be read as an IPv6
+			// literal. It used to become the host itself, and the header
+			// built back from it, "Via: SIP/2.0/UDP [", did not parse.
+			t.Run("unclosed_after_lws", func(t *testing.T) {
+				_, err := parser.headersParsers.ParseHeader(nil, []byte("Via: SIP/2.0/UDP  ["))
+				require.Error(t, err)
+			})
 		})
 	})
 
