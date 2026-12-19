@@ -355,37 +355,67 @@ func (s *DialogClientSession) inviteCancel(ctx context.Context, tx sip.ClientTra
 	}
 
 	cancelReq := newCancelRequest(s.InviteRequest)
-	res, err := s.Do(context.Background(), cancelReq) // Cancel should grab same connection underhood
-	if err != nil {
-		return err
-	}
-	if res.StatusCode != 200 {
-		return fmt.Errorf("cancel failed with non 200. code=%d", res.StatusCode)
-	}
 
-	// Wait for 487 or just timeout
-	// https://datatracker.ietf.org/doc/html/rfc3261#section-9.1
-	// UAC canceling a request cannot rely on receiving a 487 (Request
-	// Terminated) response for the original request, as an RFC 2543-
-	// compliant UAS will not generate such a response.  If there is no
-	// final response for the original request in 64*T1 seconds
-loop_487:
+	// The fate of the INVITE transaction is decided by its own final response
+	// or by 64*T1, not by the response to the CANCEL:
+	//
+	//	https://datatracker.ietf.org/doc/html/rfc3261#section-9.1
+	//	If there is no final response for the original request in 64*T1
+	//	seconds ..., the UAC ... SHOULD destroy the client transaction
+	//
+	// A UAS that has already sent a 2xx answers the CANCEL with 481 (its
+	// INVITE transaction ended with the 2xx, 17.2.1, and a CANCEL without a
+	// transaction gets 481, 9.2), or 200 per RFC 6026, or not at all. The
+	// 2xx itself may be still queued in the transaction, waiting for a
+	// reader. Returning on the CANCEL outcome and terminating the
+	// transaction dropped that 2xx, and nobody sent the ACK required by
+	// 13.2.2.4 — the UAS kept resending until its own timer. So the INVITE
+	// responses are read while the CANCEL is in flight, and after a failed
+	// CANCEL too; a final response is stored for the caller to ACK and BYE.
+	// The 64*T1 timer runs from the CANCEL, once: a provisional response
+	// does not restart it.
+	type cancelOutcome struct {
+		res *sip.Response
+		err error
+	}
+	cancelDone := make(chan cancelOutcome, 1)
+	go func() {
+		res, err := s.Do(context.Background(), cancelReq) // Cancel should grab same connection underhood
+		cancelDone <- cancelOutcome{res, err}
+	}()
+	var cancelErr error
+	// finished — the outcome once the INVITE transaction is decided: the
+	// CANCEL failure, if any, is the caller's news, the context otherwise
+	finished := func() error {
+		if cancelErr != nil {
+			return cancelErr
+		}
+		return ctx.Err()
+	}
+	timeout := time.NewTimer(64 * sip.T1)
+	defer timeout.Stop()
 	for {
 		select {
+		case o := <-cancelDone:
+			cancelDone = nil
+			switch {
+			case o.err != nil:
+				cancelErr = o.err
+			case o.res.StatusCode != 200:
+				cancelErr = fmt.Errorf("cancel failed with non 200. code=%d", o.res.StatusCode)
+			}
 		case r = <-tx.Responses():
 			if r.IsProvisional() {
 				continue
 			}
 			s.InviteResponse = r
-			break loop_487
+			return finished()
 		case <-tx.Done():
-			return tx.Err()
-		case <-time.After(64 * sip.T1):
-			break loop_487
+			return errors.Join(cancelErr, tx.Err())
+		case <-timeout.C:
+			return finished()
 		}
 	}
-
-	return ctx.Err()
 }
 
 // Ack sends ack. Use WriteAck for more customizing
