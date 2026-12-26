@@ -51,6 +51,8 @@ func TestUDPSourcesAreBounded(t *testing.T) {
 	silent := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2), Port: 5060}
 	conn.from <- partner
 	conn.from <- silent
+	// a request sent to itself: a partner may name this address in its Contact
+	conn.from <- conn.LocalAddr()
 	const flood = 2 * maxUDPSources
 	for i := 0; i < flood; i++ {
 		conn.from <- strangerAddr(i)
@@ -62,7 +64,9 @@ func TestUDPSourcesAreBounded(t *testing.T) {
 	// settled after the one before it.
 	conn.from <- strangerAddr(flood - 1)
 
-	// the listener itself is there under its own address
+	// the listener itself is there under its own address, whoever else has
+	// spoken: without it requests leave from a socket of their own
+	require.NotNil(t, udp.pool.getUnref(conn.LocalAddr().String()), "the listener is gone from under its own address")
 	require.LessOrEqual(t, udp.pool.Size(), maxUDPSources+1)
 	require.NotNil(t, udp.pool.getUnref(partner.String()), "the partner that kept talking is gone")
 	require.NotNil(t, udp.pool.getUnref(strangerAddr(flood-1).String()), "the last sender is gone")

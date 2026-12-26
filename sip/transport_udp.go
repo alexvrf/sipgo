@@ -178,7 +178,9 @@ func (t *TransportUDP) readListenerConnection(conn *UDPConnection, laddr string,
 			// In most cases we are in single connection mode so no need to keep adding in pool
 			// In case of server and multiple UDP listeners, this makes sure right one is used
 			t.pool.Add(rastr, conn)
-			if dropped := acceptedAddr.touch(rastr); dropped != "" {
+			// Its own address stays: a socket hears it from a request sent to
+			// itself, and requests find the listener under it
+			if dropped := acceptedAddr.touch(rastr); dropped != "" && dropped != laddr {
 				t.pool.deleteExact(dropped, conn)
 			}
 		}
