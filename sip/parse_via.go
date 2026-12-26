@@ -71,6 +71,19 @@ func viaStateProtocolTransport(h *ViaHeader, s string) (viaFSM, int, error) {
 }
 
 func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
+	// via-parm = sent-protocol LWS sent-by (RFC 3261 25.1), and LWS may be
+	// more than one whitespace character, while the transport state skips
+	// exactly one. The rest of it sent an IPv6 literal past its branch:
+	// "  [" gave the host "[", which built back into a Via that does not
+	// parse, and "  [::1]:5060" kept the brackets in the host.
+	if lead := len(s) - len(strings.TrimLeft(s, " \t")); lead > 0 {
+		fsm, n, err := viaStateHost(h, s[lead:])
+		if fsm == nil {
+			return fsm, n, err
+		}
+		return fsm, lead + n, err
+	}
+
 	// IPv6 host literal: "[addr]" with optional ":port" and ";params".
 	// The colons inside the IPv6 literal must not be confused with the
 	// host:port separator, so this case is handled before the generic
