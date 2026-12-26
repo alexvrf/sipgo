@@ -169,7 +169,7 @@ func (tx *ServerTx) stateTerminated(s fsmInput) fsmInput {
 }
 
 func (tx *ServerTx) actRespond() fsmInput {
-	if err := tx.passResp(); err != nil {
+	if err := tx.passResp(); err != nil && !tx.outlivesSendError() {
 		return server_input_transport_err
 	}
 
@@ -177,7 +177,7 @@ func (tx *ServerTx) actRespond() fsmInput {
 }
 
 func (tx *ServerTx) actRespondComplete() fsmInput {
-	if err := tx.passResp(); err != nil {
+	if err := tx.passResp(); err != nil && !tx.outlivesSendError() {
 		return server_input_transport_err
 	}
 
@@ -211,7 +211,7 @@ func (tx *ServerTx) actRespondComplete() fsmInput {
 }
 
 func (tx *ServerTx) actRespondAccept() fsmInput {
-	if err := tx.passResp(); err != nil {
+	if err := tx.passResp(); err != nil && !tx.outlivesSendError() {
 		return server_input_transport_err
 	}
 
@@ -333,10 +333,14 @@ func (tx *ServerTx) passResp() error {
 		return nil
 	}
 
-	err := tx.conn.WriteMsg(lastResp)
+	err := tx.writeResponse(lastResp)
 	if err != nil {
 		tx.log.Debug("fail to pass response", "error", err, "res", lastResp.StartLine(), "tx", tx.Key())
-		tx.fsmErr = wrapTransportError(err)
+		if tx.outlivesSendError() {
+			tx.sendErr = wrapTransportError(err)
+		} else {
+			tx.fsmErr = wrapTransportError(err)
+		}
 		return err
 	}
 	return nil

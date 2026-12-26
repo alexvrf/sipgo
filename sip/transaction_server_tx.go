@@ -21,6 +21,13 @@ type ServerTx struct {
 	timer_1xx    *time.Timer
 	timer_l      *time.Timer
 	reliable     bool
+
+	// redial opens a connection for a response when the one the request
+	// came by is gone (writeResponse); nil over a transport without one.
+	redial func(res *Response) (Connection, error)
+	// sendErr is what the last response of an INVITE transaction failed
+	// with (outlivesSendError); under fsmMu.
+	sendErr error
 }
 
 func NewServerTx(key string, origin *Request, conn Connection, logger *slog.Logger) *ServerTx {
@@ -71,7 +78,9 @@ func (tx *ServerTx) Init() error {
 }
 
 func (tx *ServerTx) Connection() Connection {
-	return tx.conn
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return tx.conn // changes with a response sent by a new connection
 }
 
 // Receive is endpoint for handling received server requests.
@@ -103,7 +112,7 @@ func (tx *ServerTx) Receive(req *Request) error {
 
 func (tx *ServerTx) Respond(res *Response) error {
 	if res.IsCancel() {
-		return tx.conn.WriteMsg(res)
+		return tx.writeResponse(res)
 	}
 
 	tx.mu.Lock()
@@ -124,7 +133,7 @@ func (tx *ServerTx) Respond(res *Response) error {
 	}
 	// Return the transition's result; Timer J may terminate the transaction
 	// as soon as the FSM lock is released.
-	return tx.spinFsmWithResponse(input, res)
+	return tx.spinFsmRespond(input, res)
 }
 
 // Acks makes channel for sending acks. Channel is created on demand
@@ -260,6 +269,7 @@ func (tx *ServerTx) delete(err error) bool {
 
 	key := tx.key
 	onterm := tx.onTerminate
+	conn := tx.conn
 	tx.mu.Unlock()
 
 	tx.log.Debug("Server transaction destroyed", "tx", key)
@@ -269,8 +279,8 @@ func (tx *ServerTx) delete(err error) bool {
 
 	// Release the connection reference taken at creation, same as ClientTx.delete.
 	// nil-checked because some tests construct a tx with a nil conn.
-	if tx.conn != nil {
-		if _, err := tx.conn.TryClose(); err != nil {
+	if conn != nil {
+		if _, err := conn.TryClose(); err != nil {
 			tx.log.Info("Closing connection returned error", "error", err, "tx", key)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -179,6 +180,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 	for {
 		num, err := conn.Read(buf)
 		if err != nil {
+			conn.peerGone.Store(true)
 			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				t.log.Debug("connection was closed", "error", err)
 				return
@@ -265,7 +267,14 @@ type TCPConnection struct {
 
 	mu       sync.RWMutex
 	refcount int
+	// peerGone is set when reading ends: a transaction that still holds
+	// this connection answers by another one (ServerTx.writeResponse).
+	peerGone atomic.Bool
 }
+
+// PeerGone reports that reading the connection has ended: closed by the peer
+// or broken.
+func (c *TCPConnection) PeerGone() bool { return c.peerGone.Load() }
 
 func (c *TCPConnection) Ref(i int) int {
 	c.mu.Lock()

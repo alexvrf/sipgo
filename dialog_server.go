@@ -312,7 +312,11 @@ func (s *DialogServerSession) WriteResponse(res *sip.Response) error {
 	// condition where the ACK is received before we start waiting for it.
 	readStateCh := s.StateRead()
 
-	if err := tx.Respond(res); err != nil {
+	// A 2xx that could not be sent is sent again, like one that got no ACK: the
+	// retransmission "is independent of whatever transport protocols are used
+	// to send the response" (13.3.1.4), and the transaction is still there
+	// (RFC 6026 7.1). The caller may be back before 64*T1 is over.
+	if err := tx.Respond(res); err != nil && !errors.Is(err, sip.ErrTransactionTransport) {
 		return err
 	}
 
@@ -327,7 +331,7 @@ func (s *DialogServerSession) WriteResponse(res *sip.Response) error {
 	for state == sip.DialogStateEstablished {
 		select {
 		case <-timer.C:
-			if err := tx.Respond(res); err != nil {
+			if err := tx.Respond(res); err != nil && !errors.Is(err, sip.ErrTransactionTransport) {
 				return err
 			}
 			// 2xx response is passed to the transport with an
