@@ -80,6 +80,16 @@ func (headersParser HeadersParser) ParseHeader(out []Header, line []byte) ([]Hea
 
 	headerParser, ok := headersParser[string(lowerFieldName)]
 	if !ok {
+		// A compact form without a parser of its own used to be stored under
+		// its letter, and whoever looked for the header by name did not find
+		// it: "k: 100rel" is Supported.
+		if full, compact := fullHeaderName(fieldName); compact {
+			fieldName = []byte(full)
+			lowerFieldName = headerToLower(fieldName)
+			headerParser, ok = headersParser[string(lowerFieldName)]
+		}
+	}
+	if !ok {
 		// We have no registered parser for this header type,
 		// so we encapsulate the header data in a GenericHeader struct.
 		// We do only forwarding on this with trimmed space. Validation and parsing is required by user
