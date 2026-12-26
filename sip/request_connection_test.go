@@ -241,6 +241,8 @@ func TestClientTxRequestConnectionWithoutReader(t *testing.T) {
 			peer, err := l.Accept()
 			require.NoError(t, err)
 			defer peer.Close()
+			ended := make(chan struct{})
+			tpl.tcp.onConnClose = func(Connection) { close(ended) }
 			c := tpl.tcp.initConnection(own, l.Addr().String(), tpl.handleMessage).(*TCPConnection)
 			c.Ref(1) // of the transaction
 
@@ -253,7 +255,12 @@ func TestClientTxRequestConnectionWithoutReader(t *testing.T) {
 			} else {
 				_ = c.Close()
 			}
-			require.Eventually(t, c.PeerGone, 5*time.Second, time.Millisecond)
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the reader goes on")
+			}
+			require.Equal(t, byPeer, c.PeerGone())
 
 			err = tx.Init()
 			if byPeer {

@@ -17,16 +17,15 @@ var errPeerGone = errors.New("the peer has closed the connection")
 // of it: a write that failed did not hand the whole message over, and a stream cut
 // short carries no message.
 //
-// A connection closed on this side is not a dead one, though its reader has ended
-// too. It was closed on purpose — the transport is shutting down, or the address
-// has moved to another node (DropStreams), — and whoever did it wants no other in
-// its place. It cannot be closed for want of references: the caller holds one.
+// A connection closed on this side is not a dead one. It was closed on purpose —
+// the transport is shutting down, or the address has moved to another node
+// (DropStreams), — and whoever did it wants no other in its place.
 func writeRequestTo(c Connection, req *Request) (dead bool, err error) {
-	stream, ok := c.(*TCPConnection) // TLS as well
-	if ok && stream.PeerGone() && !stream.Closed() {
+	if peerGone(c) {
 		return true, errPeerGone
 	}
 	err = c.WriteMsg(req)
+	stream, ok := c.(*TCPConnection) // TLS as well
 	if err == nil || !ok || errors.Is(err, net.ErrClosed) {
 		return false, err
 	}

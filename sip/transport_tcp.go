@@ -180,7 +180,10 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 	for {
 		num, err := conn.Read(buf)
 		if err != nil {
-			conn.peerGone.Store(true)
+			// Closed on this side, it says nothing about the peer
+			if !errors.Is(err, net.ErrClosed) {
+				conn.peerGone.Store(true)
+			}
 			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				t.log.Debug("connection was closed", "error", err)
 				return
@@ -272,8 +275,8 @@ type TCPConnection struct {
 	peerGone atomic.Bool
 }
 
-// PeerGone reports that reading the connection has ended: closed by the peer
-// or broken.
+// PeerGone reports that reading the connection has ended by itself: closed by
+// the peer or broken. It is false for a connection closed on this side.
 func (c *TCPConnection) PeerGone() bool { return c.peerGone.Load() }
 
 func (c *TCPConnection) Ref(i int) int {
