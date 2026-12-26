@@ -347,6 +347,7 @@ func parseRouteAddress(headerText string, address *Uri) (err error) {
 	inBrackets := false
 	inQuotes := false
 	end := len(headerText) - 1
+	parsed := false
 	for idx, char := range headerText {
 		if char == '<' && !inQuotes {
 			inBrackets = true
@@ -372,8 +373,15 @@ func parseRouteAddress(headerText string, address *Uri) (err error) {
 			if e != nil {
 				return e
 			}
+			parsed = true
 			break
 		}
+	}
+	if !parsed {
+		// The value is empty or ended inside "<" or a quoted string: there is
+		// no address in it, and no such header without one (RFC 3261 25.1).
+		// It used to pass with an empty address.
+		_, err = ParseAddressValue(headerText, address, nil)
 	}
 	return
 }
