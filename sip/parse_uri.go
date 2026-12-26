@@ -70,6 +70,7 @@ func uriStateSlashes(uri *Uri, s string) (uriFSM, string, error) {
 
 func uriStateUser(uri *Uri, s string) (uriFSM, string, error) {
 	var userend int = 0
+	var noAt bool // looked for "@" ahead already, and there is none
 	for i, c := range s {
 		if c == '[' {
 			// IPV6
@@ -84,11 +85,15 @@ func uriStateUser(uri *Uri, s string) (uriFSM, string, error) {
 		// parse-and-build lost a colon.
 		if c == ':' {
 			if userend > 0 {
-				if strings.IndexByte(s[i:], '@') >= 0 {
+				if !noAt && strings.IndexByte(s[i:], '@') >= 0 {
 					return nil, "", fmt.Errorf("invalid ':' in uri password")
 				}
 				// no "@" follows: not userinfo but host and port, which
-				// uriStateHost parses
+				// uriStateHost parses. It is not looked for again: a search
+				// from every colon to the end made an address of nothing but
+				// colons cost the square of its length, 7-8 ms of the UDP
+				// reader for one datagram of 32 KB
+				noAt = true
 			} else {
 				userend = i
 			}

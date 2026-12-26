@@ -1,7 +1,9 @@
 package sip
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -321,4 +323,31 @@ func TestParseUriUserinfoColon(t *testing.T) {
 			assert.Equal(t, first.String(), second.String(), s)
 		}
 	})
+}
+
+// Parsing an address costs in proportion to its length, whatever it is made
+// of. The user part looked ahead for "@" again at every colon after the first
+// one, and an address of nothing but colons cost the square of its length:
+// 8 ms of the UDP reader for one datagram of 32 KB, 35 ms for one of 64 KB.
+//
+// Judged against an address of the same length made of letters, so the speed
+// of the machine does not matter: the square is hundreds of times dearer.
+func TestParseUriCostOfColons(t *testing.T) {
+	const size = 64 << 10
+	cost := func(filler string) time.Duration {
+		uri := "sip:a" + strings.Repeat(filler, size/len(filler))
+		best := time.Hour
+		for i := 0; i < 5; i++ {
+			start := time.Now()
+			_ = ParseUri(uri, &Uri{})
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	letters := cost("a")
+	for _, filler := range []string{":", ":a", "a:"} {
+		if c := cost(filler); c > 20*letters {
+			t.Errorf("%d bytes of %q cost %v, of letters %v", size, filler, c, letters)
+		}
+	}
 }
