@@ -13,7 +13,19 @@ const (
 	paramsStateQuote
 )
 
+func addHeaderParam(p *HeaderParams, key, val string, count *int) error {
+	if ParseMaxHeaderParams > 0 && *count >= ParseMaxHeaderParams {
+		return ErrTooManyHeaderParams
+	}
+	(*count)++
+	if p != nil {
+		p.Add(key, val)
+	}
+	return nil
+}
+
 func UnmarshalHeaderParams(s string, seperator rune, ending rune, p *HeaderParams) (n int, err error) {
+	count := 0
 	var start, sep, quote int = 0, 0, -1
 	state := paramsStateKey
 
@@ -34,7 +46,9 @@ func UnmarshalHeaderParams(s string, seperator rune, ending rune, p *HeaderParam
 		case paramsStateEqual:
 			if c == seperator {
 				// Add support for empty values
-				addParam(p, s[start:i], "")
+				if err := addParam(p, s[start:i], "", &count); err != nil {
+					return i, err
+				}
 				state = paramsStateKey
 				continue
 			}
@@ -52,7 +66,9 @@ func UnmarshalHeaderParams(s string, seperator rune, ending rune, p *HeaderParam
 				state = paramsStateQuote
 				quote = i
 			case seperator:
-				addParam(p, s[start:sep], s[sep+1:i])
+				if err := addParam(p, s[start:sep], s[sep+1:i], &count); err != nil {
+					return i, err
+				}
 				start = sep + 1
 				state = paramsStateKey
 			}
@@ -61,18 +77,24 @@ func UnmarshalHeaderParams(s string, seperator rune, ending rune, p *HeaderParam
 				//End quoute
 				continue
 			}
-			p.Add(s[start:], s[quote+1:i])
+			if err := addHeaderParam(p, s[start:], s[quote+1:i], &count); err != nil {
+				return i, err
+			}
 			state = paramsStateKey
 		}
 	}
 
 	// Do the last one
 	if sep > 0 && n >= 0 && (start < sep) {
-		addParam(p, s[start:sep], s[sep+1:n])
+		if err := addParam(p, s[start:sep], s[sep+1:n], &count); err != nil {
+			return n, err
+		}
 	}
 	// No seperator
 	if sep == 0 && start < n && n >= 0 {
-		addParam(p, s[start:], "")
+		if err := addParam(p, s[start:], "", &count); err != nil {
+			return n, err
+		}
 	}
 
 	return n, nil
@@ -85,6 +107,6 @@ func UnmarshalHeaderParams(s string, seperator rune, ending rune, p *HeaderParam
 // ` 1918181833n`, and the To tag was lost — as was the branch of a Via
 // written `branch = z9hG4bK...` (RFC 4475 3.1.1.1). A quoted value does not
 // come here: whitespace inside the quotes is the value.
-func addParam(p *HeaderParams, key, value string) {
-	p.Add(trimLWS(key), trimLWS(value))
+func addParam(p *HeaderParams, key, value string, count *int) error {
+	return addHeaderParam(p, trimLWS(key), trimLWS(value), count)
 }

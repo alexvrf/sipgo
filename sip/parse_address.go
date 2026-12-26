@@ -7,9 +7,10 @@ import (
 )
 
 type nameAddress struct {
-	displayName  string
-	uri          *Uri
-	headerParams *HeaderParams
+	displayName      string
+	uri              *Uri
+	headerParams     *HeaderParams
+	headerParamCount int
 }
 
 type addressFSM func(dispName *nameAddress, s string) (addressFSM, string, error)
@@ -155,31 +156,25 @@ func trimLWS(s string) string {
 
 func addressStateHeaderParams(a *nameAddress, s string) (addressFSM, string, error) {
 
-	addParam := func(equal int, s string) {
-
+	addParam := func(equal int, s string) error {
 		// EQUAL = SWS "=" SWS and SEMI = SWS ";" SWS (RFC 3261 25.1): the
 		// whitespace belongs to the separators, and kept in the name it lost
 		// the tag of `To: <sip:a@b>; tag = 1` (RFC 4475 3.1.1.1)
 		if equal > 0 {
 			name := trimLWS(s[:equal])
 			val := trimLWS(s[equal+1:])
-			if a.headerParams != nil {
-				a.headerParams.Add(name, val)
-			}
-			return
+			return addHeaderParam(a.headerParams, name, val, &a.headerParamCount)
 		}
 
 		s = trimLWS(s)
 		if len(s) == 0 {
 			// could be just ;
-			return
+			return nil
 		}
 
 		// Case when we have key name but not value. ex ;+siptag;
 		name := s[:]
-		if a.headerParams != nil {
-			a.headerParams.Add(name, "")
-		}
+		return addHeaderParam(a.headerParams, name, "", &a.headerParamCount)
 	}
 
 	equal := -1
@@ -190,12 +185,16 @@ func addressStateHeaderParams(a *nameAddress, s string) (addressFSM, string, err
 		}
 
 		if c == ';' {
-			addParam(equal, s[:i])
+			if err := addParam(equal, s[:i]); err != nil {
+				return nil, s, err
+			}
 			return addressStateHeaderParams, s[i+1:], nil
 		}
 	}
 
-	addParam(equal, s)
+	if err := addParam(equal, s); err != nil {
+		return nil, s, err
+	}
 	return nil, s, nil
 }
 
