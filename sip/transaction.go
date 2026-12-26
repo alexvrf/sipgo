@@ -79,8 +79,10 @@ var (
 	ErrTransactionTerminated = errors.New("transaction terminated")
 )
 
+// wrapTransportError wraps the cause with %w so it stays reachable through
+// errors.Is and errors.As. Matching on ErrTransactionTransport is unaffected.
 func wrapTransportError(err error) error {
-	return fmt.Errorf("%s. %w", err.Error(), ErrTransactionTransport)
+	return fmt.Errorf("%w. %w", err, ErrTransactionTransport)
 }
 
 func wrapTimeoutError(err error) error {
@@ -252,11 +254,15 @@ func (tx *baseTx) spinFsm(in fsmInput) {
 	tx.fsmMu.Unlock()
 }
 
-func (tx *baseTx) spinFsmWithResponse(in fsmInput, resp *Response) {
+// spinFsmWithResponse returns the error from this transition before another
+// FSM input can change it.
+func (tx *baseTx) spinFsmWithResponse(in fsmInput, resp *Response) error {
 	tx.fsmMu.Lock()
 	tx.fsmResp = resp
 	tx.spinFsmUnsafe(in)
+	err := tx.fsmErr
 	tx.fsmMu.Unlock()
+	return err
 }
 
 func (tx *baseTx) spinFsmWithRequest(in fsmInput, req *Request) {

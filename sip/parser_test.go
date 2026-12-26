@@ -1,6 +1,7 @@
 package sip
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,6 +22,85 @@ func TestUnmarshalParams(t *testing.T) {
 	assert.Equal(t, 2, len(params))
 	assert.Equal(t, "tls", params.GetOr("transport", ""))
 	assert.Equal(t, "", params.GetOr("lr", "<missing>"))
+}
+
+func TestUnmarshalParamsLimit(t *testing.T) {
+	previous := ParseMaxHeaderParams
+	ParseMaxHeaderParams = 3
+	t.Cleanup(func() { ParseMaxHeaderParams = previous })
+
+	for _, test := range []struct {
+		input string
+		limit bool
+	}{
+		{"aa=1;bb=2;cc=3", false},
+		{"aa=1;bb=2;cc=3;", false},
+		{"aa=1;bb=2;cc=3;dd=4", true},
+		{"aa=1;aa=2;aa=3;aa=4", true},
+		{"aa;bb;cc", false},
+		{"aa;bb;cc;dd", true},
+		{"aa=1;bb=2;cc=3?dd=4;ee=5", false},
+	} {
+		t.Run(test.input, func(t *testing.T) {
+			var params HeaderParams
+			_, err := UnmarshalHeaderParams(test.input, ';', '?', &params)
+			require.Equal(t, test.limit, errors.Is(err, ErrTooManyHeaderParams))
+			require.LessOrEqual(t, len(params), 3)
+		})
+	}
+
+	params := HeaderParams{{K: "aa", V: "old"}}
+	_, err := UnmarshalHeaderParams("aa=new;bb=2;cc=3", ';', 0, &params)
+	require.NoError(t, err)
+	require.Equal(t, HeaderParams{{K: "aa", V: "new"}, {K: "bb", V: "2"}, {K: "cc", V: "3"}}, params)
+
+	ParseMaxHeaderParams = 0
+	var unlimited HeaderParams
+	_, err = UnmarshalHeaderParams("aa;bb;cc;dd", ';', 0, &unlimited)
+	require.NoError(t, err)
+	require.Len(t, unlimited, 4)
+}
+
+func TestParseSIPHeaderParamsLimit(t *testing.T) {
+	previous := ParseMaxHeaderParams
+	ParseMaxHeaderParams = 3
+	t.Cleanup(func() { ParseMaxHeaderParams = previous })
+	for _, test := range []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "via over limit",
+			raw:  "OPTIONS sip:example.com SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK-test;aa=1;bb=2;cc=3\r\nContent-Length: 0\r\n\r\n",
+		},
+		{
+			name: "uri over limit",
+			raw:  "OPTIONS sip:example.com;aa=1;bb=2;cc=3;dd=4 SIP/2.0\r\nContent-Length: 0\r\n\r\n",
+		},
+		{
+			name: "uri query over limit",
+			raw:  "OPTIONS sip:example.com?aa=1&bb=2&cc=3&dd=4 SIP/2.0\r\nContent-Length: 0\r\n\r\n",
+		},
+		{
+			name: "from over limit",
+			raw:  "OPTIONS sip:example.com SIP/2.0\r\nFrom: <sip:a@example.com>;aa=1;bb=2;cc=3;dd=4\r\nContent-Length: 0\r\n\r\n",
+		},
+		{
+			name: "route without stored params",
+			raw:  "OPTIONS sip:example.com SIP/2.0\r\nRoute: <sip:proxy.example.com>;aa=1;bb=2;cc=3;dd=4\r\nContent-Length: 0\r\n\r\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := NewParser().ParseSIP([]byte(test.raw))
+			require.ErrorIs(t, err, ErrTooManyHeaderParams)
+		})
+	}
+
+	t.Run("from at limit", func(t *testing.T) {
+		raw := "OPTIONS sip:example.com SIP/2.0\r\nFrom: <sip:a@example.com>;aa=1;bb=2;cc=3\r\nContent-Length: 0\r\n\r\n"
+		_, err := NewParser().ParseSIP([]byte(raw))
+		require.NoError(t, err)
+	})
 }
 
 func testParseHeader(t *testing.T, parser *Parser, header string) Header {
@@ -352,6 +432,30 @@ func TestParseBadMessages(t *testing.T) {
 
 }
 
+func TestParseDatagramBodyBound(t *testing.T) {
+	parser := NewParser()
+
+	rawMsg := []string{
+		"INVITE sip:victim@example.com SIP/2.0",
+		"Via: SIP/2.0/UDP 10.0.0.1:5060;branch=z9hG4bK1",
+		"From: <sip:attacker@example.com>;tag=1",
+		"To: <sip:victim@example.com>",
+		"Call-ID: body-bound@10.0.0.1",
+		"CSeq: 1 INVITE",
+		// Over MaxMessageLength, but small enough not to allocate if the guard regresses.
+		"Content-Length: 1000000",
+		"",
+		"x",
+	}
+	msgstr := strings.Join(rawMsg, "\r\n")
+
+	_, _, err := parser.Parse([]byte(msgstr), false)
+	require.ErrorIs(t, err, ErrMessageTooLarge)
+
+	_, err = parser.ParseSIP([]byte(msgstr))
+	require.ErrorIs(t, err, ErrMessageTooLarge)
+}
+
 func TestParseRequest(t *testing.T) {
 	branch := GenerateBranch()
 	callid := fmt.Sprintf("gotest-%d", time.Now().UnixNano())
@@ -428,6 +532,31 @@ func TestParseRequest(t *testing.T) {
 	assert.Equal(t, to.Address.Host+":"+strconv.Itoa(to.Address.Port), "127.0.0.1:5060")
 
 	assert.Equal(t, msg.String(), msgstr)
+}
+
+func TestParseRequestRawURI(t *testing.T) {
+	rawMsg := []string{
+		"INVITE urn:service:sos SIP/2.0",
+		"Via: SIP/2.0/UDP 127.0.0.2:5060;branch=z9hG4bK-urn",
+		"From: <sip:alice@127.0.0.2:5060>;tag=1928301774",
+		"To: <urn:service:sos>",
+		"Call-ID: gotest-urn",
+		"CSeq: 1 INVITE",
+		"Content-Length: 0",
+		"",
+		"",
+	}
+	msgstr := strings.Join(rawMsg, "\r\n")
+
+	msg, err := NewParser().ParseSIP([]byte(msgstr))
+	require.NoError(t, err)
+
+	req, ok := msg.(*Request)
+	require.True(t, ok)
+	assert.Equal(t, "urn", req.Recipient.Scheme)
+	assert.Equal(t, "service:sos", req.Recipient.Raw())
+	assert.Equal(t, "service:sos", msg.To().Address.Raw())
+	assert.Equal(t, msgstr, msg.String())
 }
 
 func TestParseRequestFoldedHeaders(t *testing.T) {
