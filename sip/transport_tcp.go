@@ -184,7 +184,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 				return
 			}
 
-			t.log.Error("Read error", "error", err)
+			t.log.Error("Read error", "source", raddr, "error", err)
 			return
 		}
 
@@ -222,7 +222,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 				if datalen == 4 {
 					// 2 CRLF is ping
 					if _, err := conn.Write(data[:2]); err != nil {
-						t.log.Error("Failed to pong keep alive", "error", err)
+						t.log.Error("Failed to pong keep alive", "source", raddr, "error", err)
 						return
 					}
 				}
@@ -251,7 +251,7 @@ func (t *TransportTCP) parseStream(par *ParserStream, data []byte, src string, h
 		if err == ErrParseSipPartial {
 			return nil
 		}
-		t.log.Debug("failed to parse", "error", err, "data", string(data))
+		t.log.Debug("failed to parse", "source", src, "error", err, "data", string(data))
 		return err
 	}
 	return nil

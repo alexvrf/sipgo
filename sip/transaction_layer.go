@@ -147,7 +147,7 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 
 func (txl *TransactionLayer) handleRequestBackground(req *Request) {
 	if err := txl.handleRequest(req); err != nil {
-		txl.log.Error("Server tx failed to handle request", "error", err, "req", req.StartLine())
+		txl.log.Error("Server tx failed to handle request", "source", req.Source(), "error", err, "req", req.StartLine())
 	}
 }
 
@@ -218,6 +218,7 @@ func (txl *TransactionLayer) rejectMalformedRequest(req *Request, reason error) 
 
 	if err := txl.tpl.WriteMsg(res); err != nil {
 		txl.log.Error("Failed to send stateless 400 for malformed request",
+			"source", req.Source(),
 			"error", err,
 			"reason", reason.Error(),
 			"req", req.StartLine(),
@@ -305,7 +306,7 @@ func (txl *TransactionLayer) serverTxCreate(req *Request, key string) (*ServerTx
 
 func (txl *TransactionLayer) handleResponseBackground(res *Response) {
 	if err := txl.handleResponse(res); err != nil {
-		txl.log.Error("Client tx failed to handle response", "error", err)
+		txl.log.Error("Client tx failed to handle response", "source", res.Source(), "error", err)
 	}
 }
 
