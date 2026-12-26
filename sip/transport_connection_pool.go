@@ -40,7 +40,17 @@ type ConnectionPool struct {
 	mu sync.RWMutex
 	m  map[string]Connection
 	sf singleflight.Group
+	// closed is set by Clear: the transport is closing, and a connection
+	// created after that would belong to nobody — no Clear is coming for
+	// it, its reader lives for the life of the process, and retransmits
+	// of the transaction that asked for it go out of a socket the
+	// application believes closed.
+	closed bool
 }
+
+// ErrTransportClosed is returned when a connection is requested from a
+// transport that has been closed.
+var ErrTransportClosed = errors.New("transport closed")
 
 func newConnectionPool() *ConnectionPool {
 	p := &ConnectionPool{}
@@ -54,6 +64,13 @@ func (p *ConnectionPool) init() {
 
 func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByLocalAddr bool, do func() (Connection, error)) (Connection, error) {
 	a := raddr.String()
+
+	p.mu.RLock()
+	closed := p.closed
+	p.mu.RUnlock()
+	if closed {
+		return nil, ErrTransportClosed
+	}
 
 	if laddr.Port > 0 || reuse {
 		// TODO: implement singleflight without  type conversion
@@ -79,6 +96,11 @@ func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByL
 			p.mu.Lock()
 			defer p.mu.Unlock()
 
+			if p.closed {
+				// Clear ran while the socket was being opened
+				c.Close()
+				return nil, ErrTransportClosed
+			}
 			p.m[a] = c
 			if reuseByLocalAddr {
 				p.m[c.LocalAddr().String()] = c
@@ -103,11 +125,15 @@ func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByL
 		c.Ref(1) // Make 1 reference count by default
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		c.Close()
+		return nil, ErrTransportClosed
+	}
 	p.m[a] = c
 	if reuseByLocalAddr {
 		p.m[c.LocalAddr().String()] = c
 	}
-	p.mu.Unlock()
 	return c, nil
 }
 
@@ -115,12 +141,21 @@ func (p *ConnectionPool) Add(a string, c Connection) {
 	// TODO how about multi connection support for same remote address
 	// We can then check ref count
 
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		// A connection accepted after Clear would sit in a pool nobody
+		// clears again. A UDP listener is re-added under each new sender
+		// by its reader; closing it stays the caller's business.
+		if u, ok := c.(*UDPConnection); !ok || !u.Listener {
+			c.Close()
+		}
+		return
+	}
 	if c.Ref(0) < 1 {
 		c.Ref(1) // Make 1 reference count by default
 	}
-	p.mu.Lock()
 	p.m[a] = c
-	p.mu.Unlock()
 }
 
 // Getting connection pool increases reference
@@ -204,6 +239,7 @@ func (p *ConnectionPool) deleteIfCurrentLocked(addr string, c Connection) {
 func (p *ConnectionPool) Clear() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
 
 	defer func() {
 		// Remove all
