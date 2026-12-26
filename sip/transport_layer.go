@@ -181,6 +181,11 @@ func NewTransportLayer(
 	}
 
 	l.withTransports(transports)
+	if l.tcp.log == nil {
+		// a transport the caller supplied: init would give it the default
+		// logger, past the one set for this layer
+		l.tcp.log = l.log.With("caller", "Transport<TCP>")
+	}
 
 	l.udp.init(sipparser)
 	l.tcp.init(sipparser)
