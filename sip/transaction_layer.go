@@ -121,7 +121,7 @@ func (txl *TransactionLayer) terminateClientTransactions(conn Connection) {
 func (txl *TransactionLayer) terminateServerTransactions(conn Connection) {
 	txl.serverTransactions.mu.RLock()
 	for _, tx := range txl.serverTransactions.items {
-		if tx.conn == conn {
+		if tx.Connection() == conn {
 			go tx.spinFsmWithError(server_input_transport_err,
 				fmt.Errorf("connection closed: %w", ErrTransactionTransport))
 		}
@@ -172,7 +172,7 @@ func (txl *TransactionLayer) handleRequest(req *Request) error {
 			// The CANCEL client transaction retransmits until it receives
 			// a response; sending 200 OK before the 487 ensures the UAC
 			// stops retransmitting immediately.
-			if err := tx.conn.WriteMsg(NewResponseFromRequest(req, StatusOK, "OK", nil)); err != nil {
+			if err := tx.writeResponse(NewResponseFromRequest(req, StatusOK, "OK", nil)); err != nil {
 				return fmt.Errorf("Failed to respond 200 for CANCEL: %w", err)
 			}
 
@@ -261,6 +261,7 @@ func (txl *TransactionLayer) serverTxRequest(req *Request, key string) error {
 	}
 
 	tx = NewServerTx(key, req, conn, txl.log)
+	tx.redial = txl.tpl.redialFor(req, conn)
 	if err := tx.Init(); err != nil {
 		txl.serverTransactions.unlock()
 		// Init failed: this tx never reaches delete(), so release the connection
@@ -291,6 +292,7 @@ func (txl *TransactionLayer) serverTxCreate(req *Request, key string) (*ServerTx
 	}
 
 	tx := NewServerTx(key, req, conn, txl.log)
+	tx.redial = txl.tpl.redialFor(req, conn)
 	if err := tx.Init(); err != nil {
 		// Init failed: this tx never reaches delete(), so release the connection
 		// reference serverRequestConnection took here (mirrors the conn.TryClose

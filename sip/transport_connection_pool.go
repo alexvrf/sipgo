@@ -147,6 +147,11 @@ func (p *ConnectionPool) getUnref(a string) (c Connection) {
 	if !exists {
 		return nil
 	}
+	// Nor is one whose reader has ended: a transaction may hold it for a while
+	// yet, and the kernel takes a write to it, but nobody reads at the other end
+	if peerGone(c) {
+		return nil
+	}
 	return c
 }
 
