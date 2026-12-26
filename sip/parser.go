@@ -341,10 +341,20 @@ func parseLine(startLine string) (msg Message, err error) {
 	return nil, fmt.Errorf("transmission beginning '%s' is not a SIP message", startLine)
 }
 
+// errParseLineBareLF refuses a line with an LF inside. Lines end in CRLF, a
+// folded one as well (RFC 3261 7, 7.3.1), and no header value has room for a
+// bare LF (25.1). Accepted, it went out again in whatever the application
+// copies from the message — an unknown header it relays, a display name — and a
+// peer that takes a bare LF for the end of a line read a header there that the
+// application never wrote.
+var errParseLineBareLF = fmt.Errorf("%w: bare LF", ErrParseLineNoCRLF)
+
 // nextLine reads the next line of a SIP message and the number of bytes read.
 //
 // It returns io.ErrUnexpectedEOF is there's no CRLF (\r\n) in the data.
 // If there's a CR (\r) which is not followed by LF (\n), a ErrParseLineNoCRLF is returned.
+// An LF without a CR before it is refused the same way (errParseLineBareLF), with the whole
+// line counted as read.
 // As a special case, it returns io.EOF if data is empty.
 func nextLine(data []byte) ([]byte, int, error) {
 	if len(data) == 0 {
@@ -368,6 +378,9 @@ func nextLine(data []byte) ([]byte, int, error) {
 	}
 	if data[i+1] != '\n' {
 		return line, i + 1, ErrParseLineNoCRLF
+	}
+	if bytes.IndexByte(line, '\n') >= 0 {
+		return line, i + 2, errParseLineBareLF
 	}
 	return line, i + 2, nil
 }
