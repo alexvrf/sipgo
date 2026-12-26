@@ -36,11 +36,14 @@ func NewClientTx(key string, origin *Request, conn Connection, logger *slog.Logg
 func (tx *ClientTx) Init() error {
 	tx.initFSM()
 
-	if err := tx.conn.WriteMsg(tx.origin); err != nil {
-		e := fmt.Errorf("fail to write request on init req=%q: %w", tx.origin.StartLine(), err)
-		return wrapTransportError(e)
-	}
-
+	// The timers are set before the request goes out, not after: the
+	// response may be read while the write has not returned yet, and the
+	// state machine must find them in place. Set after the write, they
+	// started behind the state that had already stopped them. An INVITE that
+	// got its 180 that early was ended by Timer B while the callee was still
+	// ringing (RFC 3261 17.1.1.2 leaves no timer in Proceeding), and a final
+	// response found the time in Completed at zero: the transaction was gone
+	// at once, and a retransmitted refusal got no ACK.
 	reliable := IsReliable(tx.origin.Transport())
 	if reliable {
 		tx.mu.Lock()
@@ -74,8 +77,30 @@ func (tx *ClientTx) Init() error {
 		tx.spinFsmWithError(client_input_timer_b, fmt.Errorf("Timer_B timed out. %w", ErrTransactionTimeout))
 	})
 	tx.mu.Unlock()
+
+	if err := tx.conn.WriteMsg(tx.origin); err != nil {
+		// Nothing went out: no retransmission and no timeout of its own,
+		// the caller ends the transaction (TransactionLayer.Request).
+		tx.stopRequestTimers()
+		e := fmt.Errorf("fail to write request on init req=%q: %w", tx.origin.StartLine(), err)
+		return wrapTransportError(e)
+	}
 	tx.log.Debug("Client transaction initialized", "tx", tx.Key())
 	return nil
+}
+
+// stopRequestTimers stops the retransmission of the request and its timeout.
+func (tx *ClientTx) stopRequestTimers() {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if tx.timer_a != nil {
+		tx.timer_a.Stop()
+		tx.timer_a = nil
+	}
+	if tx.timer_b != nil {
+		tx.timer_b.Stop()
+		tx.timer_b = nil
+	}
 }
 
 // Initialises the correct kind of FSM based on request method.
