@@ -2,6 +2,7 @@ package sip
 
 import (
 	"errors"
+	"net"
 	"strconv"
 	"strings"
 )
@@ -80,9 +81,20 @@ func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
 		if closeIdx < 0 {
 			return nil, 0, errors.New("Malformed IPv6 host in Via header: no closing bracket")
 		}
-		// Store the bare IPv6 address without brackets to match the
-		// convention expected by uriIP() at serialization time.
-		h.Host = strings.TrimSpace(s[1:closeIdx])
+		// Only an IPv6 address goes between the brackets:
+		// IPv6reference = "[" IPv6address "]" (RFC 3261 25.1), with
+		// IPv6address from RFC 3986, an IPv4 tail included (RFC 5954 4.1).
+		// Anything else used to become the host, and the builder, which
+		// puts brackets back only around an IPv6 address, wrote [a:b] as
+		// a:b and [] as an empty host: such a Via did not parse again, and
+		// the response is sent by it (RFC 3261 18.2.2).
+		// Store the bare IPv6 address without brackets; viaHostText()
+		// puts them back at serialization time.
+		addr := s[1:closeIdx]
+		if !isViaIPv6(addr) {
+			return nil, 0, errors.New("Malformed IPv6 host in Via header")
+		}
+		h.Host = addr
 
 		rest := s[closeIdx+1:]
 		baseOff := closeIdx + 1
@@ -111,10 +123,11 @@ func viaStateHost(h *ViaHeader, s string) (viaFSM, int, error) {
 		if rest[0] == ';' {
 			return viaStateParams, baseOff + 1, nil
 		}
-		// Unexpected character right after the IPv6 literal; bail
-		// without producing an error to keep behavior consistent with
-		// the legacy path which also returns nil on parse trouble.
-		return nil, 0, nil
+		// Only a port, params or the next via-parm may follow the bracket
+		// (RFC 3261 25.1, 7.3.1). Anything else used to cut the parse short
+		// silently and drop the branch, and transaction matching with it
+		// (RFC 3261 17.2.3).
+		return nil, 0, errors.New("Malformed Via header: unexpected character after IPv6 host")
 	}
 
 	var colonInd int
@@ -142,12 +155,41 @@ loop:
 		h.Host = strings.TrimSpace(s[:endIndex])
 	}
 
+	// No colon in a host without brackets (RFC 3261 25.1): a:b:5060 made
+	// the host a:b, and the builder, which brackets any host with a colon
+	// as an IPv6 address, would write it back as [a:b].
+	if strings.IndexByte(h.Host, ':') >= 0 {
+		return nil, 0, errors.New("Malformed host in Via header")
+	}
+
 	if endIndex == len(s) {
 		return nil, 0, nil
 	}
 
 	// return nil, "", nil
 	return viaStateParams, endIndex + 1, nil
+}
+
+// isViaIPv6 reports whether s, written between brackets, is an IPv6
+// address: IPv6reference = "[" IPv6address "]" (RFC 3261 25.1, RFC 5954
+// 4.1). net.ParseIP takes the same text forms and no zone; the colon keeps
+// out a bare IPv4 address, which the grammar does not allow in brackets.
+func isViaIPv6(s string) bool {
+	return strings.IndexByte(s, ':') >= 0 && net.ParseIP(s) != nil
+}
+
+// viaHostText writes a Via host back the way it was parsed: an address
+// with a colon is an IPv6 address and goes in brackets, whatever net.IP
+// makes of it. uriIP() left out addresses with an IPv4 tail that net.IP
+// maps to IPv4 (::ffff:10.0.0.1), and such a Via did not parse again.
+// A host the sender already wrote in brackets (WithClientHostname("[::1]"))
+// is written as is, as uriIP() did: parsing never yields one, and a second
+// pair of brackets would not parse.
+func viaHostText(host string) string {
+	if strings.IndexByte(host, ':') >= 0 && !strings.HasPrefix(host, "[") {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 func viaStateParams(h *ViaHeader, s string) (viaFSM, int, error) {
