@@ -225,6 +225,48 @@ func TestClientTxRequestConnectionClosedHere(t *testing.T) {
 	}
 }
 
+// The reader of a connection ends whichever side has closed it. A transaction that
+// was given one before the close tells the two apart: it opens another connection
+// only in place of what the peer closed.
+func TestClientTxRequestConnectionWithoutReader(t *testing.T) {
+	for name, byPeer := range map[string]bool{"closed by the peer": true, "closed here": false} {
+		t.Run(name, func(t *testing.T) {
+			tpl := NewTransportLayer(net.DefaultResolver, NewParser(), nil)
+			defer tpl.Close()
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer l.Close()
+			own, err := net.Dial("tcp", l.Addr().String())
+			require.NoError(t, err)
+			peer, err := l.Accept()
+			require.NoError(t, err)
+			defer peer.Close()
+			c := tpl.tcp.initConnection(own, l.Addr().String(), tpl.handleMessage).(*TCPConnection)
+			c.Ref(1) // of the transaction
+
+			next := &refusingConn{answer: func() {}}
+			tx := NewClientTx("no reader", tcpRequest(t, OPTIONS, l.Addr().String()), c, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			defer tx.Terminate()
+			tx.redial = func() (Connection, error) { return next, nil }
+			if byPeer {
+				_ = peer.Close()
+			} else {
+				_ = c.Close()
+			}
+			require.Eventually(t, c.PeerGone, 5*time.Second, time.Millisecond)
+
+			err = tx.Init()
+			if byPeer {
+				require.NoError(t, err)
+				require.Len(t, next.sent, 1)
+				return
+			}
+			require.ErrorIs(t, err, net.ErrClosed)
+			require.Empty(t, next.sent)
+		})
+	}
+}
+
 // Over UDP a failed write is not repeated: there is no connection to replace, and
 // the transaction has its own retransmissions.
 func TestClientTxRequestOverUDPNotRedialed(t *testing.T) {
