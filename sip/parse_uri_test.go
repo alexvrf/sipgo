@@ -1,7 +1,9 @@
 package sip
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -276,4 +278,76 @@ func TestParseUriIPV6(t *testing.T) {
 		assert.Equal(t, 5060, uri.Port)
 		assert.Equal(t, "user", uri.User)
 	})
+}
+
+// RFC 3261 25.1: neither user nor password contains a colon, so the first
+// colon separates them and a second one is rejected. A parse-and-build
+// round trip must be a fixed point.
+func TestParseUriUserinfoColon(t *testing.T) {
+	t.Run("password", func(t *testing.T) {
+		uri := Uri{}
+		require.NoError(t, ParseUri("sip:alice:secret@example.com:5060", &uri))
+		assert.Equal(t, "alice", uri.User)
+		assert.Equal(t, "secret", uri.Password)
+		assert.Equal(t, "example.com", uri.Host)
+		assert.Equal(t, 5060, uri.Port)
+	})
+
+	t.Run("empty password", func(t *testing.T) {
+		uri := Uri{}
+		require.NoError(t, ParseUri("sip:alice:@example.com", &uri))
+		assert.Equal(t, "alice", uri.User)
+		assert.Equal(t, "", uri.Password)
+	})
+
+	t.Run("host and port without userinfo", func(t *testing.T) {
+		uri := Uri{}
+		require.NoError(t, ParseUri("sip:example.com:5060", &uri))
+		assert.Equal(t, "example.com", uri.Host)
+		assert.Equal(t, 5060, uri.Port)
+	})
+
+	for _, s := range []string{"sip:alice:a:b@example.com", "sip:0::@0", "sip:0:::@0"} {
+		t.Run("rejected "+s, func(t *testing.T) {
+			uri := Uri{}
+			require.Error(t, ParseUri(s, &uri))
+		})
+	}
+
+	t.Run("round trip", func(t *testing.T) {
+		for _, s := range []string{"sip:alice:secret@example.com", "sip:alice:@example.com", "sip:0:@0"} {
+			first := Uri{}
+			require.NoError(t, ParseUri(s, &first))
+			second := Uri{}
+			require.NoError(t, ParseUri(first.String(), &second))
+			assert.Equal(t, first.String(), second.String(), s)
+		}
+	})
+}
+
+// Parsing an address costs in proportion to its length, whatever it is made
+// of. The user part looked ahead for "@" again at every colon after the first
+// one, and an address of nothing but colons cost the square of its length:
+// 8 ms of the UDP reader for one datagram of 32 KB, 35 ms for one of 64 KB.
+//
+// Judged against an address of the same length made of letters, so the speed
+// of the machine does not matter: the square is hundreds of times dearer.
+func TestParseUriCostOfColons(t *testing.T) {
+	const size = 64 << 10
+	cost := func(filler string) time.Duration {
+		uri := "sip:a" + strings.Repeat(filler, size/len(filler))
+		best := time.Hour
+		for i := 0; i < 5; i++ {
+			start := time.Now()
+			_ = ParseUri(uri, &Uri{})
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	letters := cost("a")
+	for _, filler := range []string{":", ":a", "a:"} {
+		if c := cost(filler); c > 20*letters {
+			t.Errorf("%d bytes of %q cost %v, of letters %v", size, filler, c, letters)
+		}
+	}
 }

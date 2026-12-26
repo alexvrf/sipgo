@@ -70,14 +70,33 @@ func uriStateSlashes(uri *Uri, s string) (uriFSM, string, error) {
 
 func uriStateUser(uri *Uri, s string) (uriFSM, string, error) {
 	var userend int = 0
+	var noAt bool // looked for "@" ahead already, and there is none
 	for i, c := range s {
 		if c == '[' {
 			// IPV6
 			return uriStateHost, s[i:], nil
 		}
 
+		// userinfo = ( user / telephone-subscriber ) [ ":" password ] "@"
+		// (RFC 3261 25.1): neither user nor password may contain a colon,
+		// so the first one separates them and a second one is an error.
+		// Splitting at the last colon made "sip:0::@0" a user "0:" that
+		// was built back as "sip:0:@0" and then read as user "0": every
+		// parse-and-build lost a colon.
 		if c == ':' {
-			userend = i
+			if userend > 0 {
+				if !noAt && strings.IndexByte(s[i:], '@') >= 0 {
+					return nil, "", fmt.Errorf("invalid ':' in uri password")
+				}
+				// no "@" follows: not userinfo but host and port, which
+				// uriStateHost parses. It is not looked for again: a search
+				// from every colon to the end made an address of nothing but
+				// colons cost the square of its length, 7-8 ms of the UDP
+				// reader for one datagram of 32 KB
+				noAt = true
+			} else {
+				userend = i
+			}
 		}
 
 		if c == '@' {
