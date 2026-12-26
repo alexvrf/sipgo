@@ -50,8 +50,9 @@ func TestDialogClientRequestRecordRouteHeaders(t *testing.T) {
 		resp.AppendHeader(sip.NewHeader("Record-Route", "<sip:a[b>"))
 		s := DialogClientSession{
 			UA:     &DialogUA{Client: client},
-			Dialog: Dialog{InviteRequest: invite, InviteResponse: resp},
+			Dialog: Dialog{InviteRequest: invite},
 		}
+		s.inviteResponse.Store(resp)
 
 		ack := sip.NewRequest(sip.ACK, invite.Recipient)
 		require.ErrorContains(t, s.WriteAck(context.Background(), ack), "invalid topmost Route header")
@@ -70,23 +71,23 @@ func TestDialogClientRequestRecordRouteHeaders(t *testing.T) {
 				Client: client,
 			},
 			Dialog: Dialog{
-				InviteRequest:  invite,
-				InviteResponse: resp,
+				InviteRequest: invite,
 			},
 			inviteTx: sip.NewClientTx("test", invite, nil, slog.Default()),
 		}
+		s.inviteResponse.Store(resp)
 		// Send canceled request
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		ack := newAckRequestUAC(s.InviteRequest, s.InviteResponse, nil)
+		ack := newAckRequestUAC(s.InviteRequest, s.LoadInviteResponse(), nil)
 		assert.Equal(t, "uas.p2.com:5060", ack.Destination())
 		s.WriteAck(ctx, ack)
 		assert.Equal(t, "sip:uas@uas.p2.com", ack.Recipient.String())
 		assert.Equal(t, "<sip:p1.com;lr>", ack.Route().Value())
 		assert.Equal(t, "<sip:p2.com;lr>", ack.GetHeaders("Route")[1].Value())
 
-		bye := newByeRequestUAC(s.InviteRequest, s.InviteResponse, nil)
+		bye := newByeRequestUAC(s.InviteRequest, s.LoadInviteResponse(), nil)
 		s.Do(ctx, bye)
 		assert.Equal(t, "sip:uas@uas.p2.com", bye.Recipient.String())
 		assert.Equal(t, "<sip:p1.com;lr>", bye.Route().Value())
@@ -106,24 +107,24 @@ func TestDialogClientRequestRecordRouteHeaders(t *testing.T) {
 				Client: client,
 			},
 			Dialog: Dialog{
-				InviteRequest:  invite,
-				InviteResponse: resp,
+				InviteRequest: invite,
 			},
 			inviteTx: sip.NewClientTx("test", invite, nil, slog.Default()),
 		}
+		s.inviteResponse.Store(resp)
 
 		// Send canceled request
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		ack := newAckRequestUAC(s.InviteRequest, s.InviteResponse, nil)
+		ack := newAckRequestUAC(s.InviteRequest, s.LoadInviteResponse(), nil)
 		assert.Equal(t, "uas.p2.com:5060", ack.Destination())
 		s.WriteAck(ctx, ack)
 		assert.Equal(t, "sip:p1.com", ack.Recipient.String())
 		assert.Equal(t, "<sip:p1.com>", ack.Route().Value())
 		assert.Equal(t, "<sip:p2.com;lr>", ack.GetHeaders("Route")[1].Value())
 
-		bye := newByeRequestUAC(s.InviteRequest, s.InviteResponse, nil)
+		bye := newByeRequestUAC(s.InviteRequest, s.LoadInviteResponse(), nil)
 		s.Do(ctx, bye)
 		assert.Equal(t, "sip:p1.com", bye.Recipient.String())
 		assert.Equal(t, "<sip:p1.com>", bye.Route().Value())
