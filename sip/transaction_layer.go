@@ -29,6 +29,9 @@ type TransactionLayer struct {
 
 	terminateOnConnClose bool
 
+	// stateless: see WithTransactionLayerStatelessHandler
+	stateless StatelessHandler
+
 	log *slog.Logger
 }
 
@@ -236,6 +239,10 @@ func (txl *TransactionLayer) serverTxRequest(req *Request, key string) error {
 		return nil
 	}
 	txl.serverTransactions.unlock()
+
+	if txl.answerStateless(req) {
+		return nil
+	}
 
 	// Connections are singleflight operations
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
