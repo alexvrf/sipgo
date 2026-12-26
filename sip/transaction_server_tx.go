@@ -122,8 +122,8 @@ func (tx *ServerTx) Respond(res *Response) error {
 	default:
 		input = server_input_user_300_plus
 	}
-	// In case of termination or some error — of this response, not of what
-	// a timer did after it (spinFsmWithResponse)
+	// Return the transition's result; Timer J may terminate the transaction
+	// as soon as the FSM lock is released.
 	return tx.spinFsmWithResponse(input, res)
 }
 
@@ -139,7 +139,7 @@ func (tx *ServerTx) ackSend(r *Request) {
 		if h := r.CallID(); h != nil {
 			callID = h.Value()
 		}
-		tx.log.Warn("ACK missed", "callid", callID, "tx", tx.Key())
+		tx.log.Debug("ACK missed", "callid", callID, "tx", tx.Key())
 	case tx.acks <- r:
 	}
 }

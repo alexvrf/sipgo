@@ -254,11 +254,8 @@ func (tx *baseTx) spinFsm(in fsmInput) {
 	tx.fsmMu.Unlock()
 }
 
-// spinFsmWithResponse returns the FSM error as it stands right after this
-// spin, read under the same fsmMu. Read after the unlock it could already
-// be the work of another input — over a reliable transport Timer J is zero
-// and deletes the transaction from its own goroutine (RFC 3261 17.2.2), so
-// ServerTx.Respond reported a sent response as "transaction terminated".
+// spinFsmWithResponse returns the error from this transition before another
+// FSM input can change it.
 func (tx *baseTx) spinFsmWithResponse(in fsmInput, resp *Response) error {
 	tx.fsmMu.Lock()
 	tx.fsmResp = resp
