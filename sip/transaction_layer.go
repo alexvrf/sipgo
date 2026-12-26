@@ -110,7 +110,7 @@ func (txl *TransactionLayer) OnConnectionClose(conn Connection) {
 func (txl *TransactionLayer) terminateClientTransactions(conn Connection) {
 	txl.clientTransactions.mu.RLock()
 	for _, tx := range txl.clientTransactions.items {
-		if tx.conn == conn {
+		if tx.Connection() == conn {
 			go tx.spinFsmWithError(client_input_transport_err,
 				fmt.Errorf("connection closed: %w", ErrTransactionTransport))
 		}
@@ -373,6 +373,7 @@ func (txl *TransactionLayer) clientTxRequest(ctx context.Context, req *Request, 
 		return nil, fmt.Errorf("client transaction %q already exists", key)
 	}
 	tx = NewClientTx(key, req, conn, txl.log)
+	tx.redial = txl.tpl.redialRequest(ctx, req)
 
 	txl.clientTransactions.items[key] = tx
 	tx.OnTerminate(txl.clientTxTerminate)

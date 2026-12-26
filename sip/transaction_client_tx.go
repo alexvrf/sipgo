@@ -15,6 +15,9 @@ type ClientTx struct {
 	timer_d_time time.Duration // Current duration of timer D.
 	timer_d      *time.Timer
 	timer_m      *time.Timer
+	// redial opens a connection for the request when the one it was given
+	// is dead (writeRequest); nil over a transport without one.
+	redial func() (Connection, error)
 
 	onRetransmission FnTxResponse
 }
@@ -36,7 +39,7 @@ func NewClientTx(key string, origin *Request, conn Connection, logger *slog.Logg
 func (tx *ClientTx) Init() error {
 	tx.initFSM()
 
-	if err := tx.conn.WriteMsg(tx.origin); err != nil {
+	if err := tx.writeRequest(); err != nil {
 		e := fmt.Errorf("fail to write request on init req=%q: %w", tx.origin.StartLine(), err)
 		return wrapTransportError(e)
 	}
@@ -159,7 +162,9 @@ func (tx *ClientTx) Receive(res *Response) {
 }
 
 func (tx *ClientTx) Connection() Connection {
-	return tx.conn
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return tx.conn // changes with a request sent by a new connection
 }
 
 // func (tx *ClientTx) cancel() {
@@ -195,7 +200,7 @@ func (tx *ClientTx) ack() {
 	// This is only needed for UDP
 	ack.raddr = tx.origin.raddr
 
-	err := tx.conn.WriteMsg(ack)
+	err := tx.Connection().WriteMsg(ack)
 	if err != nil {
 		tx.log.Error("send ACK request failed", "tx", tx.Key(),
 			slog.String("invite_request", tx.origin.Short()),
@@ -216,7 +221,7 @@ func (tx *ClientTx) resend() {
 
 	// tx.log.Debug("resend origin request")
 
-	err := tx.conn.WriteMsg(tx.origin)
+	err := tx.Connection().WriteMsg(tx.origin)
 	if err != nil {
 		tx.log.Debug("Fail to resend request", "error", err, "req", tx.origin.StartLine())
 		err := wrapTransportError(err)
