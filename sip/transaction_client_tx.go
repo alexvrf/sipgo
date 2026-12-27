@@ -1,6 +1,7 @@
 package sip
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -18,6 +19,13 @@ type ClientTx struct {
 	// redial opens a connection for the request when the one it was given
 	// is dead (writeRequest); nil over a transport without one.
 	redial func() (Connection, error)
+	// What it takes to repeat a request lost along with its connection
+	// (connectionLost): ctx is that of the request, repeats is for
+	// connectionLost alone, the rest is under mu.
+	ctx      context.Context
+	repeats  int
+	answered bool
+	unwatch  func() bool
 
 	onRetransmission FnTxResponse
 }
@@ -77,6 +85,7 @@ func (tx *ClientTx) Init() error {
 		tx.spinFsmWithError(client_input_timer_b, fmt.Errorf("Timer_B timed out. %w", ErrTransactionTimeout))
 	})
 	tx.mu.Unlock()
+	tx.watchConnection()
 	tx.log.Debug("Client transaction initialized", "tx", tx.Key())
 	return nil
 }
@@ -252,7 +261,11 @@ func (tx *ClientTx) delete(err error) bool {
 		tx.timer_d.Stop()
 		tx.timer_d = nil
 	}
+	unwatch := tx.unwatch
 	tx.mu.Unlock()
+	if unwatch != nil {
+		unwatch()
+	}
 	// Maybe there is better way
 	if onterm != nil {
 		tx.onTerminate(tx.key, err)
