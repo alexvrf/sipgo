@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"strconv"
-	"time"
 )
 
 // TLS transport implementation
@@ -54,7 +53,7 @@ func (t *TransportWSS) CreateConnection(ctx context.Context, laddr Addr, raddr A
 		return nil, fmt.Errorf("remote address IP not resolved")
 	}
 
-	conn, err := t.pool.addSingleflight(raddr, laddr, t.connectionReuse, false, func() (Connection, error) {
+	conn, err := t.pool.addSingleflight(ctx, raddr, laddr, t.connectionReuse, false, func(ctx context.Context) (Connection, error) {
 		// We need to distict IPAddr vs address with hostname
 		// Hostname must be passed for TLS if provided due to certificates check
 		hostname := raddr.Hostname
@@ -100,15 +99,15 @@ func (t *TransportWSS) CreateConnection(ctx context.Context, laddr Addr, raddr A
 			return nil, fmt.Errorf("parse request wss uri failed: %w", err)
 		}
 
-		// Check ctx deadline
-		// TODO handle cancelation?
-		if deadline, ok := ctx.Deadline(); ok {
-			tlsConn.SetDeadline(deadline)
-			defer tlsConn.SetDeadline(time.Time{})
-		}
-
+		// The handshake knows nothing of ctx: when it ends, the connection is
+		// closed under it
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		_, _, err = t.dialer.Upgrade(tlsConn, u)
+		if !stop() && err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
+			_ = conn.Close()
 			return nil, fmt.Errorf("failed to upgrade: %w", err)
 		}
 

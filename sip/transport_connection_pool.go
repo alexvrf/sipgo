@@ -2,11 +2,10 @@ package sip
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"sync"
-
-	"golang.org/x/sync/singleflight"
 )
 
 type Connection interface {
@@ -39,7 +38,7 @@ type ConnectionPool struct {
 	// TODO consider sync.Map way with atomic checks to reduce mutex contention
 	mu sync.RWMutex
 	m  map[string]Connection
-	sf singleflight.Group
+	sf dialGroup
 	// closed is set by Clear: the transport is closing, and a connection
 	// created after that would belong to nobody — no Clear is coming for
 	// it, its reader lives for the life of the process, and retransmits
@@ -62,7 +61,7 @@ func (p *ConnectionPool) init() {
 	p.m = make(map[string]Connection)
 }
 
-func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByLocalAddr bool, do func() (Connection, error)) (Connection, error) {
+func (p *ConnectionPool) addSingleflight(ctx context.Context, raddr Addr, laddr Addr, reuse, reuseByLocalAddr bool, do func(ctx context.Context) (Connection, error)) (Connection, error) {
 	a := raddr.String()
 
 	p.mu.RLock()
@@ -73,10 +72,9 @@ func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByL
 	}
 
 	if laddr.Port > 0 || reuse {
-		// TODO: implement singleflight without  type conversion
 		laddrStr := laddr.String()
 		// We create or return existing
-		conn, err, _ := p.sf.Do(laddrStr+a, func() (any, error) {
+		c, err := p.sf.do(ctx, laddrStr+a, func(ctx context.Context) (Connection, error) {
 			key := a
 			if reuseByLocalAddr && laddr.Port > 0 {
 				key = laddrStr
@@ -85,7 +83,7 @@ func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByL
 				return c, nil
 			}
 
-			c, err := do()
+			c, err := do(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -101,6 +99,11 @@ func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByL
 				c.Close()
 				return nil, ErrTransportClosed
 			}
+			if ctx.Err() != nil {
+				// the last one who waited has left
+				c.Close()
+				return nil, context.Cause(ctx)
+			}
 			p.m[a] = c
 			if reuseByLocalAddr {
 				p.m[c.LocalAddr().String()] = c
@@ -110,13 +113,12 @@ func (p *ConnectionPool) addSingleflight(raddr Addr, laddr Addr, reuse, reuseByL
 		if err != nil {
 			return nil, err
 		}
-		c := conn.(Connection)
 		c.Ref(1)
 		return c, nil
 	}
 
 	// There is nothing here to block
-	c, err := do()
+	c, err := do(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +242,7 @@ func (p *ConnectionPool) Clear() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
+	p.sf.drop(ErrTransportClosed)
 
 	defer func() {
 		// Remove all
