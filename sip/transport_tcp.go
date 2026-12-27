@@ -30,6 +30,12 @@ type TransportTCP struct {
 	// disables the timeout.
 	WriteTimeout time.Duration
 
+	// Gate, when set, is asked before every message is written to a TCP or TLS
+	// connection, and may keep its writer waiting. It returns false for a message
+	// that is not to go at all: it is dropped, and the writer is told that it went,
+	// as with a datagram lost on the way. It is copied when the connection is created.
+	Gate func() bool
+
 	pool *ConnectionPool
 
 	DialerCreate func(laddr net.Addr) net.Dialer
@@ -42,6 +48,7 @@ func (t *TransportTCP) newConnection(conn net.Conn, refcount int) *TCPConnection
 		Conn:         conn,
 		readTimeout:  t.ReadTimeout,
 		writeTimeout: t.WriteTimeout,
+		gate:         t.Gate,
 		refcount:     refcount,
 	}
 }
@@ -262,6 +269,7 @@ type TCPConnection struct {
 
 	readTimeout  time.Duration
 	writeTimeout time.Duration
+	gate         func() bool
 
 	mu       sync.RWMutex
 	refcount int
@@ -334,6 +342,9 @@ func (c *TCPConnection) Write(b []byte) (n int, err error) {
 }
 
 func (c *TCPConnection) WriteMsg(msg Message) error {
+	if c.gate != nil && !c.gate() {
+		return nil
+	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	defer bufPool.Put(buf)
 	buf.Reset()
