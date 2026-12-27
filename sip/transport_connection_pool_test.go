@@ -97,10 +97,10 @@ func TestConnectionPoolSizeDuringConnectionCreation(t *testing.T) {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			_, err := pool.addSingleflight(
+			_, err := pool.addSingleflight(context.Background(),
 				Addr{IP: net.ParseIP("127.0.0.2"), Port: 5000 + i},
 				Addr{}, false, false,
-				func() (Connection, error) { return poolTestConnection(), nil },
+				func(context.Context) (Connection, error) { return poolTestConnection(), nil },
 			)
 			if err != nil {
 				t.Errorf("create pooled connection: %v", err)
@@ -179,7 +179,7 @@ func TestClosedTransportOpensNoConnection(t *testing.T) {
 		pool := newConnectionPool()
 		_ = pool.Clear()
 		opened := 0
-		c, err := pool.addSingleflight(raddr, Addr{}, reuse, true, func() (Connection, error) {
+		c, err := pool.addSingleflight(context.Background(), raddr, Addr{}, reuse, true, func(context.Context) (Connection, error) {
 			opened++
 			return newConn(), nil
 		})
@@ -199,7 +199,7 @@ func TestClosedTransportOpensNoConnection(t *testing.T) {
 	for _, reuse := range []bool{true, false} {
 		pool := newConnectionPool()
 		made := newConn()
-		c, err := pool.addSingleflight(raddr, Addr{}, reuse, true, func() (Connection, error) {
+		c, err := pool.addSingleflight(context.Background(), raddr, Addr{}, reuse, true, func(context.Context) (Connection, error) {
 			_ = pool.Clear()
 			return made, nil
 		})
