@@ -140,8 +140,7 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 		msg.came.hold()
 		go txl.handleRequestBackground(msg)
 	case *Response:
-		txl.noteResponse(msg)
-		go txl.handleResponseBackground(msg)
+		txl.handleResponseAdmitted(msg, txl.noteResponse(msg))
 	default:
 		txl.log.Error("unsupported message, skip it")
 	}
@@ -231,7 +230,7 @@ func (txl *TransactionLayer) serverTxRequest(req *Request, key string, came *TCP
 	tx, exists := txl.serverTransactions.items[key]
 	if exists {
 		txl.serverTransactions.unlock()
-		came.release()
+		defer came.release()
 		if err := tx.Receive(req); err != nil {
 			return fmt.Errorf("failed to receive req: %w", err)
 		}

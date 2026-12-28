@@ -123,15 +123,18 @@ func (tx *ClientTx) noteResponse(res *Response) {
 }
 
 // noteResponse has the transaction know of its response before anything more is read
-// from the connection, its end included.
-func (txl *TransactionLayer) noteResponse(res *Response) {
+// from the connection, its end included. It returns the transaction, nil if there is none.
+func (txl *TransactionLayer) noteResponse(res *Response) *ClientTx {
 	key, err := ClientTxKeyMake(res)
 	if err != nil {
-		return
+		return nil
 	}
-	if tx, ok := txl.getClientTx(key); ok {
-		tx.noteResponse(res)
+	tx, ok := txl.getClientTx(key)
+	if !ok {
+		return nil
 	}
+	tx.noteResponse(res)
+	return tx
 }
 
 // unanswered reports a request that is still waiting for its answer, and whose sender is.

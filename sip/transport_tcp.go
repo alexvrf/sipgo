@@ -180,13 +180,17 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 	par := t.parser.NewSIPStream()
 
 	read := func(msg Message) {
-		if req, ok := msg.(*Request); ok {
-			req.came = conn
+		switch msg := msg.(type) {
+		case *Request:
+			msg.came = conn
+		case *Response:
+			msg.came = conn
 		}
 		handler(msg)
 	}
 
 	for {
+		conn.backlog.wait()
 		num, err := conn.Read(buf)
 		if err != nil {
 			// Closed on this side, it says nothing about the peer
@@ -277,6 +281,7 @@ type TCPConnection struct {
 
 	readTimeout  time.Duration
 	writeTimeout time.Duration
+	backlog      backlog
 
 	mu       sync.RWMutex
 	refcount int
@@ -360,6 +365,10 @@ func (c *TCPConnection) Write(b []byte) (n int, err error) {
 }
 
 func (c *TCPConnection) WriteMsg(msg Message) error {
+	if _, ok := msg.(*Response); ok {
+		c.backlog.add()
+		defer c.backlog.done()
+	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	defer bufPool.Put(buf)
 	buf.Reset()

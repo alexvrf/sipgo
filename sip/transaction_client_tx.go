@@ -26,6 +26,10 @@ type ClientTx struct {
 	repeats  int
 	answered bool
 	unwatch  func() bool
+	// waiting is how many responses are in line for the state machine, final that
+	// one of them was final (admit); both are under mu.
+	waiting int
+	final   bool
 
 	onRetransmission FnTxResponse
 }
