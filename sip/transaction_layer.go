@@ -137,7 +137,7 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 
 	switch msg := msg.(type) {
 	case *Request:
-		msg.came.hold()
+		msg.came.hold(msg)
 		go txl.handleRequestBackground(msg)
 	case *Response:
 		txl.handleResponseAdmitted(msg, txl.noteResponse(msg))

@@ -4,8 +4,8 @@ import "sync"
 
 // maxBacklog is how much may be left undone of what a peer has sent: requests of a
 // connection waiting for their transaction and responses waiting for the kernel to
-// take them, while the connection is still read; and, of one transaction, responses
-// waiting for each other.
+// take them, while the connection is read whatever the peer does; and, of one
+// transaction, responses waiting for each other.
 //
 // A peer that sends and does not read what it is answered used to fill the memory: a
 // goroutine with its request and its transaction for every message, as fast as they
@@ -17,46 +17,62 @@ import "sync"
 // is not closed by the count: a peer that has only been slow gets every answer.
 const maxBacklog = 64
 
-// backlog counts what is left undone of what the peer of a connection has sent. The
-// zero value is ready.
+// backlog tells a peer that does not read from one that has much to read. The zero value
+// is ready.
 //
-// The requests of this side are not in it. If those stopped the reading, a peer that
-// writes an answer to each message it reads, and reads nothing until the answer has gone,
-// would wait for the side that waits for it.
+// The number of things left undone does not tell them apart: thousands of answers go at
+// once when the UA has held the requests for a while. If that stopped the reading, a peer
+// that writes an ACK for each message it reads, and reads nothing until the ACK has gone,
+// would wait for the side that waits for it. So past the limit the connection is read on
+// as long as the peer takes about as many messages as it sends of those that want an
+// answer.
 type backlog struct {
 	mu   sync.Mutex
 	left int
-	few  chan struct{} // closed when little is left again; nil while nobody waits
+	// owed is how many more messages that want an answer have come than any have been
+	// taken since left went over the limit: up to the limit again, for what was under way
+	owed int
+	goOn chan struct{} // closed when the connection may be read on; nil while nobody waits
 }
 
-func (b *backlog) add() {
-	b.mu.Lock()
-	b.left++
-	b.mu.Unlock()
-}
+// add notes a thing to be done, until done.
+func (b *backlog) add() { b.move(1, 0) }
 
-func (b *backlog) done() {
+func (b *backlog) done() { b.move(-1, 0) }
+
+// ask is add for a message of the peer that wants an answer; taken notes a message the
+// peer has got, whatever it is.
+func (b *backlog) ask() { b.move(1, 1) }
+
+func (b *backlog) taken() { b.move(0, -1) }
+
+func (b *backlog) move(left, owed int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.left--; b.left <= maxBacklog && b.few != nil {
-		close(b.few)
-		b.few = nil
+	b.left += left
+	b.owed += owed
+	if b.left <= maxBacklog {
+		b.owed = 0
+	}
+	if b.goOn != nil && b.owed <= maxBacklog {
+		close(b.goOn)
+		b.goOn = nil
 	}
 }
 
 // wait returns when the connection may be read on.
 func (b *backlog) wait() {
 	b.mu.Lock()
-	if b.left <= maxBacklog {
+	if b.owed <= maxBacklog {
 		b.mu.Unlock()
 		return
 	}
-	if b.few == nil {
-		b.few = make(chan struct{})
+	if b.goOn == nil {
+		b.goOn = make(chan struct{})
 	}
-	few := b.few
+	on := b.goOn
 	b.mu.Unlock()
-	<-few
+	<-on
 }
 
 // handleResponseAdmitted passes a response to its transaction, or to the UA when there is
@@ -75,7 +91,7 @@ func (txl *TransactionLayer) handleResponseAdmitted(res *Response, tx *ClientTx)
 			txl.handleResponseBackground(res)
 		}()
 	case came != nil:
-		came.backlog.add()
+		came.backlog.ask()
 		go func() {
 			defer came.backlog.done()
 			txl.handleResponseBackground(res)

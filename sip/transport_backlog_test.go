@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,13 +34,25 @@ func options(from net.Conn, n int) string {
 		from.LocalAddr(), n, n)
 }
 
+// smallBuffers is a Control that sets the buffers of a socket to size before it is
+// connected, and its segments to what goes over Ethernet. Buffers narrowed later, or no
+// larger than a segment of the loopback, 64 KB, stall TCP itself now and then: the window
+// stays closed though all is read, and moves only by probes, one in 200 ms.
+func smallBuffers(size int) func(string, string, syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) (err error) {
+		return errors.Join(c.Control(func(fd uintptr) {
+			err = errors.Join(syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, size),
+				syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, size),
+				syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_MAXSEG, 1448))
+		}), err)
+	}
+}
+
 func dialSmall(t *testing.T, addr string) *net.TCPConn {
 	t.Helper()
-	c, err := net.Dial("tcp", addr)
+	c, err := (&net.Dialer{Control: smallBuffers(64 << 10)}).Dial("tcp", addr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
-	require.NoError(t, c.(*net.TCPConn).SetReadBuffer(64<<10))
-	require.NoError(t, c.(*net.TCPConn).SetWriteBuffer(64<<10))
 	return c.(*net.TCPConn)
 }
 
@@ -51,7 +64,12 @@ func (p *silentPeer) flood(t *testing.T) (peak int) {
 		msg := options(p.conn, p.sent)
 		require.NoError(t, p.conn.SetWriteDeadline(time.Now().Add(time.Second)))
 		n, err := io.WriteString(p.conn, msg)
-		peak = max(peak, runtime.NumGoroutine())
+		if n := runtime.NumGoroutine(); n > peak {
+			// the count runs ahead for a moment by the goroutines a processor keeps
+			// ready, up to 32 of them: what is there to stay is there a little later too
+			time.Sleep(time.Millisecond)
+			peak = max(peak, min(n, runtime.NumGoroutine()))
+		}
 		if err != nil {
 			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 			require.NoError(t, p.conn.SetWriteDeadline(time.Time{}))
@@ -101,6 +119,91 @@ func TestSilentReaderIsNotRead(t *testing.T) {
 	// the connection, its reader and the backlog
 	require.LessOrEqual(t, peer.flood(t)-before, 2+2*(maxBacklog+aRead))
 	require.Equal(t, peer.sent, peer.answers(t), "answers lost")
+}
+
+// Much to say at once does not stop the reading: the answers to requests the UA has held
+// go by the thousand, and a peer that writes something for each as it reads, with one
+// thread for both, would wait for the side that waits for it.
+func TestMuchToReadDoesNotStopTheReading(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		held  int
+		every int // a new request for so many messages read
+	}{
+		{"requests held", 1500, 0},
+		{"requests held, with new ones", 1500, 2},
+		{"requests held, a new one for each", 1500, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tpl := NewTransportLayer(net.DefaultResolver, NewParser(), nil)
+			txl := NewTransactionLayer(tpl)
+			held := make(chan struct{})
+			serve := sync.OnceFunc(func() { close(held) })
+			var heard sync.Map // Method: *atomic.Int32
+			count := func(m RequestMethod) *atomic.Int32 {
+				n, _ := heard.LoadOrStore(m, new(atomic.Int32))
+				return n.(*atomic.Int32)
+			}
+			txl.OnRequest(func(req *Request, tx *ServerTx) {
+				count(req.Method).Add(1)
+				switch req.Method {
+				case INFO:
+					<-held
+					_ = tx.Respond(NewResponseFromRequest(req, 200, "OK", make([]byte, 650)))
+				case OPTIONS:
+					_ = tx.Respond(NewResponseFromRequest(req, 200, "OK", nil))
+				}
+			})
+			l, err := (&net.ListenConfig{Control: smallBuffers(32 << 10)}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			go func() { _ = tpl.ServeTCP(l) }()
+			t.Cleanup(func() { serve(); txl.Close(); _ = tpl.Close() })
+			raw := dialSmall(t, l.Addr().String())
+			require.NoError(t, raw.SetDeadline(time.Now().Add(20*time.Second))) // a node that does not read fails the check
+			send := func(method RequestMethod, n int) {
+				_, _ = fmt.Fprintf(raw, "%s sip:b@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/TCP %s;branch=z9hG4bK-%d\r\nMax-Forwards: 70\r\n"+
+					"From: <sip:a@127.0.0.1>;tag=1\r\nTo: <sip:b@127.0.0.1>\r\nCall-ID: much-%d\r\nCSeq: 1 %s\r\nSubject: %s\r\nContent-Length: 0\r\n\r\n",
+					method, raw.LocalAddr(), n, n, method, strings.Repeat("x", 300))
+			}
+			all := func(what string, m RequestMethod, n int) {
+				t.Helper()
+				require.Eventually(t, func() bool { return int(count(m).Load()) == n }, 5*time.Second, time.Millisecond, what)
+			}
+
+			for n := range tt.held {
+				send(INFO, n)
+			}
+			all("not read while the UA is busy", INFO, tt.held)
+
+			var got atomic.Int32
+			go func() {
+				stream, buf := NewParser().NewSIPStream(), make([]byte, 4096)
+				for {
+					n, err := raw.Read(buf)
+					if err != nil {
+						return
+					}
+					_ = stream.ParseSIPStream(buf[:n], func(m Message) {
+						if m.CSeq() != nil && m.CSeq().MethodName == OPTIONS {
+							return
+						}
+						k := int(got.Add(1))
+						send(ACK, 2_000_000+k)
+						if tt.every > 0 && k%tt.every == 0 {
+							send(OPTIONS, 3_000_000+k)
+						}
+					})
+				}
+			}()
+
+			serve()
+			require.Eventually(t, func() bool { return int(got.Load()) == tt.held }, 15*time.Second, time.Millisecond,
+				"the two sides wait for each other")
+			if tt.every > 0 {
+				all("new requests", OPTIONS, tt.held/tt.every)
+			}
+		})
+	}
 }
 
 // Repeats of a 2xx pile up neither in a transaction that is stuck on the ACK nor, once it

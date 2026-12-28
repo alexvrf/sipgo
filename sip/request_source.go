@@ -13,11 +13,16 @@ import (
 //
 // Until the layer is through with the request, or has a transaction for it, the request
 // is in the backlog of the connection.
-func (c *TCPConnection) hold() {
-	if c != nil {
-		c.Ref(1)
+func (c *TCPConnection) hold(req *Request) {
+	switch {
+	case c == nil:
+		return
+	case req.IsAck():
 		c.backlog.add()
+	default:
+		c.backlog.ask()
 	}
+	c.Ref(1)
 }
 
 func (c *TCPConnection) release() {

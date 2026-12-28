@@ -379,6 +379,7 @@ func (c *TCPConnection) WriteMsg(msg Message) error {
 	if err != nil {
 		return fmt.Errorf("conn %s write err=%w", c.RemoteAddr().String(), err)
 	}
+	c.backlog.taken()
 
 	if n == 0 {
 		return fmt.Errorf("wrote 0 bytes")
