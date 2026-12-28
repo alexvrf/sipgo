@@ -137,6 +137,7 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 
 	switch msg := msg.(type) {
 	case *Request:
+		msg.came.hold()
 		go txl.handleRequestBackground(msg)
 	case *Response:
 		go txl.handleResponseBackground(msg)
@@ -152,6 +153,8 @@ func (txl *TransactionLayer) handleRequestBackground(req *Request) {
 }
 
 func (txl *TransactionLayer) handleRequest(req *Request) error {
+	came := req.came // held by handleMessage
+	req.came = nil
 	if req.IsCancel() {
 		// Match transaction https://datatracker.ietf.org/doc/html/rfc3261#section-9.2
 		// 	The CANCEL method requests that the TU at the server side cancel a
@@ -162,6 +165,7 @@ func (txl *TransactionLayer) handleRequest(req *Request) error {
 		// For now we only match INVITE
 		key, err := makeServerTxKey(req, INVITE)
 		if err != nil {
+			came.release()
 			txl.rejectMalformedRequest(req, err)
 			return fmt.Errorf("make key failed: %w", err)
 		}
@@ -172,26 +176,19 @@ func (txl *TransactionLayer) handleRequest(req *Request) error {
 			// The CANCEL client transaction retransmits until it receives
 			// a response; sending 200 OK before the 487 ensures the UAC
 			// stops retransmitting immediately.
-			if err := tx.writeResponse(NewResponseFromRequest(req, StatusOK, "OK", nil)); err != nil {
-				return fmt.Errorf("Failed to respond 200 for CANCEL: %w", err)
-			}
-
-			// Now let the FSM terminate the INVITE transaction (sends 487)
-			if err := tx.Receive(req); err != nil {
-				return fmt.Errorf("failed to receive req: %w", err)
-			}
-			return nil
+			return txl.cancel(tx, req, NewResponseFromRequest(req, StatusOK, "OK", nil), came)
 		}
 		// Now proceed as normal transaction, and let developer decide what todo with this CANCEL
 	}
 
 	key, err := makeServerTxKey(req, "")
 	if err != nil {
+		came.release()
 		txl.rejectMalformedRequest(req, err)
 		return fmt.Errorf("make key failed: %w", err)
 	}
 
-	return txl.serverTxRequest(req, key)
+	return txl.serverTxRequest(req, key, came)
 }
 
 // rejectMalformedRequest sends a stateless 400 Bad Request response when a
@@ -225,11 +222,15 @@ func (txl *TransactionLayer) rejectMalformedRequest(req *Request, reason error) 
 	}
 }
 
-func (txl *TransactionLayer) serverTxRequest(req *Request, key string) error {
+// serverTxRequest passes the request to its transaction or creates one. came is
+// the connection it was read from, with a reference that goes to the transaction,
+// or nil (Request.came).
+func (txl *TransactionLayer) serverTxRequest(req *Request, key string, came *TCPConnection) error {
 	txl.serverTransactions.lock()
 	tx, exists := txl.serverTransactions.items[key]
 	if exists {
 		txl.serverTransactions.unlock()
+		came.release()
 		if err := tx.Receive(req); err != nil {
 			return fmt.Errorf("failed to receive req: %w", err)
 		}
@@ -237,10 +238,7 @@ func (txl *TransactionLayer) serverTxRequest(req *Request, key string) error {
 	}
 	txl.serverTransactions.unlock()
 
-	// Connections are singleflight operations
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	conn, err := txl.tpl.serverRequestConnection(ctx, req)
+	conn, err := txl.connectionOf(req, came)
 	if err != nil {
 		return fmt.Errorf("server tx get connection failed: %w", err)
 	}

@@ -18,6 +18,10 @@ type Request struct {
 	Laddr Addr
 	// raddr is address set after resolving Via
 	raddr Addr
+	// came is the connection the request was read from, until the transaction
+	// layer takes it over (TransactionLayer.handleMessage); nil over UDP and
+	// WebSocket and in a request that is ours.
+	came *TCPConnection
 }
 
 // NewRequest creates base for building sip Request
