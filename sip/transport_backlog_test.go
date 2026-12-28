@@ -116,8 +116,12 @@ func TestSilentReaderIsNotRead(t *testing.T) {
 
 	peer := &silentPeer{conn: dialSmall(t, l.Addr().String())}
 	before := runtime.NumGoroutine()
-	// the connection, its reader and the backlog
-	require.LessOrEqual(t, peer.flood(t)-before, 2+2*(maxBacklog+aRead))
+	// The connection, its reader and the backlog. Not 2: a request is not counted between
+	// its transaction and the write of its answer, and what is owed is forgiven whenever no
+	// more than maxBacklog is left, so a slow machine keeps several rounds alive. Under the
+	// race detector, with three such processes on four cores, up to 650 requests were.
+	// Without the bound it is all of them.
+	require.LessOrEqual(t, peer.flood(t)-before, 2+10*(maxBacklog+aRead))
 	require.Equal(t, peer.sent, peer.answers(t), "answers lost")
 }
 
