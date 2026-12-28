@@ -2,6 +2,7 @@ package sip
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"runtime"
@@ -339,6 +340,96 @@ func TestClientTxWithinDialogOutlivesRestart(t *testing.T) {
 			released(t, txl)
 		})
 	}
+}
+
+// breakingListener resets the connections from..to as it accepts them, and tells of the
+// rest in sound, by the address of the peer.
+type breakingListener struct {
+	net.Listener
+	n, from, to int
+	sound       sync.Map
+}
+
+func (l *breakingListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		n := l.n
+		if l.n++; n < l.from || n > l.to {
+			l.sound.Store(c.RemoteAddr().String(), true)
+			return c, nil
+		}
+		reset(c, nil)
+	}
+}
+
+// The host that has taken over accepts a connection and resets it at once, and the repeat
+// finds that out before it is written. It is as lost as one written a moment earlier: a
+// request within a dialog goes on being repeated, and one outside fails in T1, not at
+// once.
+func TestClientTxRepeatMeetsBrokenConnection(t *testing.T) {
+	if !ownTimers(t, 30*time.Millisecond, 120*time.Millisecond, 5*time.Second) {
+		return
+	}
+	// The first connection is lost with the request or, when known, before it; the next
+	// ones are broken before the request is written to them.
+	play := func(t *testing.T, method RequestMethod, dialog, known bool, broken int) *ClientTx {
+		p, l := listenFlaky(t)
+		host := &breakingListener{Listener: l, from: 1, to: broken}
+		if known {
+			host.from = 0
+		}
+		p.serve(t, host, reset, answer(ignore, 200))
+		txl := newPlainTCPClient(t)
+		req := tcpRequest(t, method, p.addr)
+		if dialog {
+			inDialog(req)
+		}
+		// a connection may be reset before the dial has returned: that is another story
+		settled := func(dial func() error, conn func() Connection) {
+			require.Eventually(t, func() bool { return dial() == nil }, 5*time.Second, time.Millisecond)
+			c := conn().(*TCPConnection)
+			require.Eventually(t, func() bool {
+				_, sound := host.sound.Load(c.LocalAddr().String())
+				return sound || c.PeerGone()
+			}, 5*time.Second, time.Millisecond)
+		}
+		var tx *ClientTx
+		settled(func() (err error) { tx, err = txl.NewClientTransaction(context.Background(), req); return err },
+			func() Connection { return tx.Connection() })
+		redial := tx.redial
+		tx.redial = func() (c Connection, err error) {
+			settled(func() error { c, err = redial(); return err }, func() Connection { return c })
+			return c, nil
+		}
+		require.NoError(t, tx.Init())
+		return tx
+	}
+
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprintf("within a dialog, loss known: %v", known), func(t *testing.T) {
+			tx := play(t, BYE, true, known, 3)
+			select {
+			case res := <-tx.Responses():
+				require.Equal(t, 200, res.StatusCode)
+			case <-tx.Done():
+				t.Fatalf("given up: %v", tx.Err())
+			}
+		})
+	}
+	t.Run("outside", func(t *testing.T) {
+		tx := play(t, OPTIONS, false, false, 100)
+		began := time.Now()
+		select {
+		case <-tx.Done():
+			require.ErrorIs(t, tx.Err(), ErrTransactionTransport)
+			require.GreaterOrEqual(t, time.Since(began), T1/2)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no failure reported")
+		}
+	})
 }
 
 // It goes on for as long as the transaction does: Timer F ends it.

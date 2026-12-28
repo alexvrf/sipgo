@@ -230,7 +230,7 @@ func (tx *ClientTx) resend() {
 
 	// tx.log.Debug("resend origin request")
 
-	err := tx.Connection().WriteMsg(tx.origin)
+	err := tx.repeat()
 	if err != nil {
 		tx.log.Debug("Fail to resend request", "error", err, "req", tx.origin.StartLine())
 		err := wrapTransportError(err)
