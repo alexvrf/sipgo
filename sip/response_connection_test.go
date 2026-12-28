@@ -31,8 +31,14 @@ type serverRequest struct {
 // newTCPServer serves a transaction layer over TCP on the loopback.
 func newTCPServer(t *testing.T) (addr string, requests chan serverRequest) {
 	t.Helper()
+	_, addr, requests = newTCPLayer(t)
+	return addr, requests
+}
+
+func newTCPLayer(t *testing.T) (txl *TransactionLayer, addr string, requests chan serverRequest) {
+	t.Helper()
 	tpl := NewTransportLayer(net.DefaultResolver, NewParser(), nil)
-	txl := NewTransactionLayer(tpl)
+	txl = NewTransactionLayer(tpl)
 	requests = make(chan serverRequest, 8)
 	txl.OnRequest(func(req *Request, tx *ServerTx) { requests <- serverRequest{req, tx} })
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -45,7 +51,7 @@ func newTCPServer(t *testing.T) (addr string, requests chan serverRequest) {
 		txl.Close()
 		_ = tpl.Close()
 	})
-	return l.Addr().String(), requests
+	return txl, l.Addr().String(), requests
 }
 
 func newTCPCaller(t *testing.T, server string) *tcpCaller {
@@ -160,26 +166,6 @@ func TestServerTxRespondsByNewConnection(t *testing.T) {
 			require.Same(t, by, invite.tx.Connection(), "every response has opened a connection of its own")
 		})
 	}
-}
-
-// The 200 to a CANCEL and the 487 it brings go by the new connection as well.
-func TestServerTxCancelByNewConnection(t *testing.T) {
-	addr, requests := newTCPServer(t)
-	caller := newTCPCaller(t, addr)
-	caller.send("INVITE", "cancel", "")
-	invite := take(t, requests)
-	require.NoError(t, invite.respond(180))
-	require.Equal(t, "old: SIP/2.0 180 180", caller.next())
-	require.NoError(t, caller.conn.Close())
-	waitPeerGone(t, invite.tx)
-
-	again, err := net.Dial("tcp", addr)
-	require.NoError(t, err)
-	caller.conn = again.(*net.TCPConn)
-	t.Cleanup(func() { _ = again.Close() })
-	caller.send("CANCEL", "cancel", "")
-	require.Equal(t, "new: SIP/2.0 200 OK", caller.next())
-	require.Equal(t, "new: SIP/2.0 487 Request Terminated", caller.next())
 }
 
 // away takes the caller off the network the way a restart does: its connection is

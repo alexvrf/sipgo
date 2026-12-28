@@ -177,6 +177,13 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 	// Create stream parser context
 	par := t.parser.NewSIPStream()
 
+	read := func(msg Message) {
+		if req, ok := msg.(*Request); ok {
+			req.came = conn
+		}
+		handler(msg)
+	}
+
 	for {
 		num, err := conn.Read(buf)
 		if err != nil {
@@ -235,7 +242,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 		// TODO fallback to parseFull if message size limit is set
 
 		// t.log.Debug().Str("raddr", raddr).Str("data", string(data)).Msg("new message")
-		if err := t.parseStream(par, data, raddr, handler); err != nil {
+		if err := t.parseStream(par, data, raddr, read); err != nil {
 			// A framing error leaves no message boundary to resync on, so close the connection.
 			return
 		}
