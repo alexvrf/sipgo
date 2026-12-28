@@ -88,7 +88,11 @@ func (tx *ServerTx) Connection() Connection {
 // therefore running in seperate goroutine is needed
 func (tx *ServerTx) Receive(req *Request) error {
 	tx.mu.Lock()
-	if tx.timer_1xx != nil {
+	// Not by a retransmission: "The server transaction MUST generate a 100
+	// (Trying) response unless it knows that the TU will generate a
+	// provisional or final response within 200 ms" (RFC 3261 17.2.1). One
+	// that has lost its connection comes at once (ClientTx.connectionLost).
+	if tx.timer_1xx != nil && req.Method != tx.origin.Method {
 		tx.timer_1xx.Stop()
 		tx.timer_1xx = nil
 	}
