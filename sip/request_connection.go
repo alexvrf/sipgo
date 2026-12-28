@@ -82,6 +82,21 @@ func (c *TCPConnection) lost() {
 	}
 }
 
+// unusable ends a connection nothing more will be read from although the peer has not
+// closed it: what came makes no message, the read filter refused it, a pong failed, or
+// nothing came for ReadTimeout.
+//
+// It is closed at once, whoever holds it: its reader is gone, and what the peer would
+// go on sending by it nobody would hear.
+//
+// Lost comes first: whoever fails to write because of the close is told that the peer is
+// gone (WriteMsg), and looks for another connection. "Closed on this side" would mean
+// that there is nothing to look for.
+func (c *TCPConnection) unusable() {
+	c.lost()
+	_ = c.Close()
+}
+
 // afterLoss has f called in a goroutine of its own once the connection is lost — now, if
 // it already is. The stop is that of context.AfterFunc.
 func (c *TCPConnection) afterLoss(f func()) (stop func() bool) {

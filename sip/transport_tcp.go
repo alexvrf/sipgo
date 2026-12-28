@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -190,6 +191,9 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 				t.log.Debug("connection was closed", "error", err)
 				return
 			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				conn.unusable() // ReadTimeout; after any other error there is nothing left to close
+			}
 
 			t.log.Error("Read error", "error", err)
 			return
@@ -207,6 +211,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 				RemoteAddr: conn.RemoteAddr(),
 			}, data)
 			if err != nil {
+				conn.unusable()
 				t.log.Error("Read filter error", "laddr", laddr, "raddr", raddr, "error", err)
 				return
 			}
@@ -229,6 +234,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 				if datalen == 4 {
 					// 2 CRLF is ping
 					if _, err := conn.Write(data[:2]); err != nil {
+						conn.unusable()
 						t.log.Error("Failed to pong keep alive", "error", err)
 						return
 					}
@@ -242,7 +248,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 		// t.log.Debug().Str("raddr", raddr).Str("data", string(data)).Msg("new message")
 		if err := t.parseStream(par, data, raddr, handler); err != nil {
 			// A framing error leaves no message boundary to resync on, so close the connection.
-			conn.lost()
+			conn.unusable()
 			return
 		}
 	}
@@ -361,6 +367,9 @@ func (c *TCPConnection) WriteMsg(msg Message) error {
 
 	n, err := c.Write(data)
 	if err != nil {
+		if errors.Is(err, net.ErrClosed) && c.PeerGone() {
+			err = errPeerGone // see unusable
+		}
 		return fmt.Errorf("conn %s write err=%w", c.RemoteAddr().String(), err)
 	}
 
