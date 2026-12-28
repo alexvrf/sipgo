@@ -10,14 +10,24 @@ import (
 // hold gives the transaction layer a reference to the connection a request was read
 // from. It is taken in the goroutine that reads the connection, which has one of its
 // own: after that goroutine is gone there may be nothing left to refer to.
-func (c *TCPConnection) hold() {
-	if c != nil {
-		c.Ref(1)
+//
+// Until the layer is through with the request, or has a transaction for it, the request
+// is in the backlog of the connection.
+func (c *TCPConnection) hold(req *Request) {
+	switch {
+	case c == nil:
+		return
+	case req.IsAck():
+		c.backlog.add()
+	default:
+		c.backlog.ask()
 	}
+	c.Ref(1)
 }
 
 func (c *TCPConnection) release() {
 	if c != nil {
+		c.backlog.done()
 		_, _ = c.TryClose()
 	}
 }
@@ -38,6 +48,7 @@ func (c *TCPConnection) release() {
 // one, — whenever nobody listens on that port, and a peer behind a NAT never does.
 func (txl *TransactionLayer) connectionOf(req *Request, came *TCPConnection) (Connection, error) {
 	if came != nil {
+		came.backlog.done()
 		return came, nil
 	}
 	// Connections are singleflight operations

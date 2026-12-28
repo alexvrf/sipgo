@@ -29,6 +29,8 @@ func TestServerTransactionFSM(t *testing.T) {
 		tx := NewServerTx("123", req, conn, slog.Default())
 		err := tx.Init()
 		require.NoError(t, err)
+		// Its Timer 1xx would write to the buffer of the next one
+		t.Cleanup(tx.Terminate)
 
 		err = tx.Receive(req)
 		require.NoError(t, err)

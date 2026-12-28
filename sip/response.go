@@ -19,6 +19,9 @@ type Response struct {
 
 	// raddr is resolved address from request
 	raddr Addr
+	// came is the connection the response was read from, see Request.came. There is
+	// no reference to it here: all it is good for is the backlog.
+	came *TCPConnection
 }
 
 // NewResponse creates base structure of response.

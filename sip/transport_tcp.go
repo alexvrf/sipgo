@@ -39,12 +39,14 @@ type TransportTCP struct {
 }
 
 func (t *TransportTCP) newConnection(conn net.Conn, refcount int) *TCPConnection {
-	return &TCPConnection{
+	c := &TCPConnection{
 		Conn:         conn,
 		readTimeout:  t.ReadTimeout,
 		writeTimeout: t.WriteTimeout,
 		refcount:     refcount,
 	}
+	c.alive, c.end = context.WithCancel(context.Background())
+	return c
 }
 
 func (t *TransportTCP) init(par *Parser) {
@@ -178,16 +180,23 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 	par := t.parser.NewSIPStream()
 
 	read := func(msg Message) {
-		if req, ok := msg.(*Request); ok {
-			req.came = conn
+		switch msg := msg.(type) {
+		case *Request:
+			msg.came = conn
+		case *Response:
+			msg.came = conn
 		}
 		handler(msg)
 	}
 
 	for {
+		conn.backlog.wait()
 		num, err := conn.Read(buf)
 		if err != nil {
-			conn.peerGone.Store(true)
+			// Closed on this side, it says nothing about the peer
+			if !errors.Is(err, net.ErrClosed) {
+				conn.lost()
+			}
 			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				t.log.Debug("connection was closed", "error", err)
 				return
@@ -244,6 +253,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 		// t.log.Debug().Str("raddr", raddr).Str("data", string(data)).Msg("new message")
 		if err := t.parseStream(par, data, raddr, read); err != nil {
 			// A framing error leaves no message boundary to resync on, so close the connection.
+			conn.lost()
 			return
 		}
 	}
@@ -271,16 +281,21 @@ type TCPConnection struct {
 
 	readTimeout  time.Duration
 	writeTimeout time.Duration
+	backlog      backlog
 
 	mu       sync.RWMutex
 	refcount int
 	// peerGone is set when reading ends: a transaction that still holds
 	// this connection answers by another one (ServerTx.writeResponse).
 	peerGone atomic.Bool
+	// alive is over once the connection is lost (see lost); nil in one that
+	// was not made by a transport.
+	alive context.Context
+	end   context.CancelFunc
 }
 
-// PeerGone reports that reading the connection has ended: closed by the peer
-// or broken.
+// PeerGone reports that reading the connection has ended by itself: closed by
+// the peer or broken. It is false for a connection closed on this side.
 func (c *TCPConnection) PeerGone() bool { return c.peerGone.Load() }
 
 func (c *TCPConnection) Ref(i int) int {
@@ -350,6 +365,10 @@ func (c *TCPConnection) Write(b []byte) (n int, err error) {
 }
 
 func (c *TCPConnection) WriteMsg(msg Message) error {
+	if _, ok := msg.(*Response); ok {
+		c.backlog.add()
+		defer c.backlog.done()
+	}
 	buf := bufPool.Get().(*bytes.Buffer)
 	defer bufPool.Put(buf)
 	buf.Reset()
@@ -360,6 +379,7 @@ func (c *TCPConnection) WriteMsg(msg Message) error {
 	if err != nil {
 		return fmt.Errorf("conn %s write err=%w", c.RemoteAddr().String(), err)
 	}
+	c.backlog.taken()
 
 	if n == 0 {
 		return fmt.Errorf("wrote 0 bytes")

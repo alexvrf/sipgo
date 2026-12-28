@@ -148,11 +148,13 @@ func (tx *ServerTx) writeResponse(res *Response) error {
 }
 
 // replaceConnection gives the transaction another connection and releases the one
-// it had — or releases the new one, if the transaction is over by now.
-func (tx *ServerTx) replaceConnection(next Connection) {
+// it had — or releases the new one and returns false, if the transaction is over
+// by now.
+func (tx *baseTx) replaceConnection(next Connection) bool {
 	tx.mu.Lock()
+	taken := !tx.closed
 	old := next
-	if !tx.closed {
+	if taken {
 		old, tx.conn = tx.conn, next
 	}
 	tx.mu.Unlock()
@@ -161,6 +163,7 @@ func (tx *ServerTx) replaceConnection(next Connection) {
 			tx.log.Debug("Closing connection returned error", "error", err, "tx", tx.Key())
 		}
 	}
+	return taken
 }
 
 // outlivesSendError reports whether the transaction goes on after a response that

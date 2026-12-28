@@ -1,6 +1,7 @@
 package sip
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -15,6 +16,20 @@ type ClientTx struct {
 	timer_d_time time.Duration // Current duration of timer D.
 	timer_d      *time.Timer
 	timer_m      *time.Timer
+	// redial opens a connection for the request when the one it was given
+	// is dead (writeRequest); nil over a transport without one.
+	redial func() (Connection, error)
+	// What it takes to repeat a request lost along with its connection
+	// (connectionLost): ctx is that of the request, repeats is for
+	// connectionLost alone, the rest is under mu.
+	ctx      context.Context
+	repeats  int
+	answered bool
+	unwatch  func() bool
+	// waiting is how many responses are in line for the state machine, final that
+	// one of them was final (admit); both are under mu.
+	waiting int
+	final   bool
 
 	onRetransmission FnTxResponse
 }
@@ -36,7 +51,7 @@ func NewClientTx(key string, origin *Request, conn Connection, logger *slog.Logg
 func (tx *ClientTx) Init() error {
 	tx.initFSM()
 
-	if err := tx.conn.WriteMsg(tx.origin); err != nil {
+	if err := tx.writeRequest(); err != nil {
 		e := fmt.Errorf("fail to write request on init req=%q: %w", tx.origin.StartLine(), err)
 		return wrapTransportError(e)
 	}
@@ -74,6 +89,7 @@ func (tx *ClientTx) Init() error {
 		tx.spinFsmWithError(client_input_timer_b, fmt.Errorf("Timer_B timed out. %w", ErrTransactionTimeout))
 	})
 	tx.mu.Unlock()
+	tx.watchConnection()
 	tx.log.Debug("Client transaction initialized", "tx", tx.Key())
 	return nil
 }
@@ -159,7 +175,9 @@ func (tx *ClientTx) Receive(res *Response) {
 }
 
 func (tx *ClientTx) Connection() Connection {
-	return tx.conn
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return tx.conn // changes with a request sent by a new connection
 }
 
 // func (tx *ClientTx) cancel() {
@@ -195,7 +213,7 @@ func (tx *ClientTx) ack() {
 	// This is only needed for UDP
 	ack.raddr = tx.origin.raddr
 
-	err := tx.conn.WriteMsg(ack)
+	err := tx.Connection().WriteMsg(ack)
 	if err != nil {
 		tx.log.Error("send ACK request failed", "tx", tx.Key(),
 			slog.String("invite_request", tx.origin.Short()),
@@ -216,7 +234,7 @@ func (tx *ClientTx) resend() {
 
 	// tx.log.Debug("resend origin request")
 
-	err := tx.conn.WriteMsg(tx.origin)
+	err := tx.Connection().WriteMsg(tx.origin)
 	if err != nil {
 		tx.log.Debug("Fail to resend request", "error", err, "req", tx.origin.StartLine())
 		err := wrapTransportError(err)
@@ -247,7 +265,11 @@ func (tx *ClientTx) delete(err error) bool {
 		tx.timer_d.Stop()
 		tx.timer_d = nil
 	}
+	unwatch := tx.unwatch
 	tx.mu.Unlock()
+	if unwatch != nil {
+		unwatch()
+	}
 	// Maybe there is better way
 	if onterm != nil {
 		tx.onTerminate(tx.key, err)

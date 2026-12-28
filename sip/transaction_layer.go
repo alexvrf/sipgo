@@ -110,7 +110,7 @@ func (txl *TransactionLayer) OnConnectionClose(conn Connection) {
 func (txl *TransactionLayer) terminateClientTransactions(conn Connection) {
 	txl.clientTransactions.mu.RLock()
 	for _, tx := range txl.clientTransactions.items {
-		if tx.conn == conn {
+		if tx.Connection() == conn {
 			go tx.spinFsmWithError(client_input_transport_err,
 				fmt.Errorf("connection closed: %w", ErrTransactionTransport))
 		}
@@ -137,10 +137,10 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 
 	switch msg := msg.(type) {
 	case *Request:
-		msg.came.hold()
+		msg.came.hold(msg)
 		go txl.handleRequestBackground(msg)
 	case *Response:
-		go txl.handleResponseBackground(msg)
+		txl.handleResponseAdmitted(msg, txl.noteResponse(msg))
 	default:
 		txl.log.Error("unsupported message, skip it")
 	}
@@ -230,7 +230,7 @@ func (txl *TransactionLayer) serverTxRequest(req *Request, key string, came *TCP
 	tx, exists := txl.serverTransactions.items[key]
 	if exists {
 		txl.serverTransactions.unlock()
-		came.release()
+		defer came.release()
 		if err := tx.Receive(req); err != nil {
 			return fmt.Errorf("failed to receive req: %w", err)
 		}
@@ -371,6 +371,10 @@ func (txl *TransactionLayer) clientTxRequest(ctx context.Context, req *Request, 
 		return nil, fmt.Errorf("client transaction %q already exists", key)
 	}
 	tx = NewClientTx(key, req, conn, txl.log)
+	tx.redial = txl.tpl.redialRequest(ctx, req)
+	if !txl.terminateOnConnClose {
+		tx.ctx = ctx
+	}
 
 	txl.clientTransactions.items[key] = tx
 	tx.OnTerminate(txl.clientTxTerminate)
