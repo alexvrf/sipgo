@@ -151,6 +151,28 @@ func (d *Dialog) CSEQ() uint32 {
 	return d.lastCSeqNo.Load()
 }
 
+// RaiseCSeq raises the number of the last request sent within the dialog to
+// at least n, so the next request goes above n, and returns the number now
+// held. It never lowers the number: n at or below it leaves the counter as
+// it is.
+//
+// A session continued from a copy that may lag behind the process that
+// wrote it does not know how many requests that process sent after the
+// copy, and the next one must still be numbered above all of them (RFC 3261
+// 12.2.1.1). A jump of more than one is what the receiver has to accept
+// (12.2.2). The remote number is not touched.
+func (d *Dialog) RaiseCSeq(n uint32) uint32 {
+	for {
+		cur := d.lastCSeqNo.Load()
+		if cur >= n {
+			return cur
+		}
+		if d.lastCSeqNo.CompareAndSwap(cur, n) {
+			return n
+		}
+	}
+}
+
 func (d *Dialog) Context() context.Context {
 	return d.ctx
 }
