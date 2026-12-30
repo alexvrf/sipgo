@@ -507,3 +507,81 @@ type notedConn struct {
 }
 
 func (c *notedConn) WriteMsg(msg Message) error { c.sent <- msg; return nil }
+
+// One who keeps the transaction himself — a node that goes on with the calls of another —
+// is told that the connection his request went by is lost, as a ClientTx is.
+func TestWriteRequestTellsOfLoss(t *testing.T) {
+	send := func(t *testing.T, tpl *TransportLayer, req *Request) (lost chan struct{}, stop func() bool) {
+		t.Helper()
+		lost = make(chan struct{}, 4)
+		stop, err := tpl.WriteRequest(context.Background(), req, func() { lost <- struct{}{} })
+		require.NoError(t, err)
+		return lost, stop
+	}
+	told := func(t *testing.T, lost chan struct{}, want bool) {
+		t.Helper()
+		select {
+		case <-lost:
+			require.True(t, want, "a loss there was not")
+		case <-time.After(map[bool]time.Duration{true: 5 * time.Second, false: 50 * time.Millisecond}[want]):
+			require.False(t, want, "nobody told of the loss")
+		}
+	}
+
+	t.Run("the peer resets it", func(t *testing.T) {
+		peer := newFlakyPeer(t, reset, ignore)
+		tpl := newPlainTCPClient(t).tpl
+		req := tcpRequest(t, BYE, peer.addr)
+		lost, _ := send(t, tpl, req)
+		told(t, lost, true)
+		// the sender repeats it, and is told of the new connection from now on
+		again, _ := send(t, tpl, req)
+		require.Equal(t, peer.next(t, 5*time.Second), peer.next(t, 5*time.Second))
+		told(t, again, false)
+		told(t, lost, false)
+	})
+	t.Run("the pooled one is dead", func(t *testing.T) {
+		peer := newFlakyPeer(t, ignore, reset)
+		tpl := newPlainTCPClient(t).tpl
+		send(t, tpl, tcpRequest(t, BYE, peer.addr))
+		peer.next(t, 5*time.Second)
+		tpl.tcp.pool.getUnref(peer.addr).(*TCPConnection).peerGone.Store(true)
+		lost, _ := send(t, tpl, tcpRequest(t, INVITE, peer.addr))
+		told(t, lost, true) // of the one it went by, not of the dead one
+	})
+	t.Run("closed here", func(t *testing.T) {
+		peer := newFlakyPeer(t, ignore)
+		tpl := newPlainTCPClient(t).tpl
+		lost, _ := send(t, tpl, tcpRequest(t, BYE, peer.addr))
+		peer.next(t, 5*time.Second)
+		tpl.DropStreams()
+		told(t, lost, false)
+	})
+	t.Run("stopped", func(t *testing.T) {
+		gate := make(chan struct{})
+		peer := newFlakyPeer(t, func(c net.Conn, req *Request) { <-gate; reset(c, req) })
+		tpl := newPlainTCPClient(t).tpl
+		lost, stop := send(t, tpl, tcpRequest(t, BYE, peer.addr))
+		require.True(t, stop())
+		close(gate)
+		told(t, lost, false)
+	})
+	t.Run("nobody is there", func(t *testing.T) {
+		_, l := listenFlaky(t)
+		require.NoError(t, l.Close())
+		_, err := newPlainTCPClient(t).tpl.WriteRequest(context.Background(), tcpRequest(t, BYE, l.Addr().String()),
+			func() { t.Error("a loss of nothing") })
+		require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	})
+	t.Run("over UDP", func(t *testing.T) {
+		conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer conn.Close()
+		req := tcpRequest(t, BYE, conn.LocalAddr().String())
+		req.SetTransport("UDP")
+		req.Via().Transport = "UDP"
+		lost, stop := send(t, newPlainTCPClient(t).tpl, req)
+		require.False(t, stop(), "nothing is watched")
+		told(t, lost, false)
+	})
+}

@@ -382,7 +382,8 @@ func (l *TransportLayer) WriteMsgTo(msg Message, addr string, network string) er
 
 		// Reference counting should prevent us closing connection too early
 		defer conn.TryClose()
-		return l.writeRequest(ctx, m, conn)
+		_, err = l.writeRequest(ctx, m, conn)
+		return err
 
 	case *Response:
 

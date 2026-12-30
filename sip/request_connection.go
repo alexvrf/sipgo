@@ -219,17 +219,46 @@ func closedHere(err error) bool {
 	return errors.Is(err, net.ErrClosed) || errors.Is(err, ErrTransportClosed)
 }
 
-// writeRequest is the same for a request sent past the transaction layer: the ACK
-// to a 2xx.
-func (l *TransportLayer) writeRequest(ctx context.Context, req *Request, conn Connection) error {
+// writeRequest is the same for a request sent past the transaction layer, such as the ACK
+// to a 2xx. It returns the connection the request went by, which the caller does not hold.
+func (l *TransportLayer) writeRequest(ctx context.Context, req *Request, conn Connection) (Connection, error) {
 	dead, err := writeRequestTo(conn, req)
 	if !dead {
-		return err
+		return conn, err
 	}
 	next, dialErr := l.ClientRequestConnection(ctx, req)
 	if dialErr != nil {
-		return fmt.Errorf("%w; a new connection: %w", err, dialErr)
+		return nil, fmt.Errorf("%w; a new connection: %w", err, dialErr)
 	}
 	defer next.TryClose()
-	return next.WriteMsg(req)
+	return next, next.WriteMsg(req)
+}
+
+// WriteRequest sends a request the way WriteMsg does, past the transaction layer, for one
+// who keeps the transaction himself: a node that goes on with the calls of another has
+// the request, but no ClientTx that sent it.
+//
+// He has no connection either, and so cannot tell a request that is on its way from one
+// lost with the connection it went by (see connectionLost). Lost is called when that
+// happens, in a goroutine of its own, and at most once. The end of a connection closed on
+// this side is no loss, and nothing is lost over a transport whose connections are not
+// opened anew.
+//
+// Stop ends the watching. Whoever has got his answer calls it: a connection lives for
+// days, and holds what lost refers to.
+func (l *TransportLayer) WriteRequest(ctx context.Context, req *Request, lost func()) (stop func() bool, err error) {
+	conn, err := l.ClientRequestConnection(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.TryClose()
+	by, err := l.writeRequest(ctx, req, conn)
+	if err != nil {
+		return nil, err
+	}
+	stream, ok := by.(*TCPConnection) // TLS as well
+	if !ok {
+		return func() bool { return false }, nil
+	}
+	return stream.afterLoss(lost), nil
 }
