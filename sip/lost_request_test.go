@@ -42,8 +42,7 @@ func newPeerThatLeaves(t *testing.T, script ...step) *flakyPeer {
 
 func listenFlaky(t *testing.T) (*flakyPeer, net.Listener) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	l := listenKept(t)
 	t.Cleanup(func() { _ = l.Close() })
 	return &flakyPeer{addr: l.Addr().String(), got: make(chan string, 64)}, l
 }
