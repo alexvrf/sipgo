@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 )
 
 var errPeerGone = errors.New("the peer has closed the connection")
@@ -29,7 +30,7 @@ func writeRequestTo(c Connection, req *Request) (dead bool, err error) {
 	if err == nil || !ok || errors.Is(err, net.ErrClosed) {
 		return false, err
 	}
-	stream.peerGone.Store(true)
+	stream.peerGone.Store(true) // whoever waits by it is told by its reader
 	return true, err
 }
 
@@ -68,7 +69,154 @@ func (l *TransportLayer) redialRequest(ctx context.Context, req *Request) func()
 	if network := NetworkToLower(req.Transport()); network != "tcp" && network != "tls" {
 		return nil
 	}
-	return func() (Connection, error) { return l.ClientRequestConnection(ctx, req) }
+	// Of a copy: the address goes into the request, and this one is being read
+	return func() (Connection, error) { return l.ClientRequestConnection(ctx, req.Clone()) }
+}
+
+// lost marks a connection that has ended by itself: the peer has closed it, it broke,
+// or what comes by it makes no messages any more. One closed on this side is not lost.
+func (c *TCPConnection) lost() {
+	c.peerGone.Store(true)
+	if c.end != nil {
+		c.end()
+	}
+}
+
+// afterLoss has f called in a goroutine of its own once the connection is lost — now, if
+// it already is. The stop is that of context.AfterFunc.
+func (c *TCPConnection) afterLoss(f func()) (stop func() bool) {
+	if c.alive == nil {
+		return func() bool { return true }
+	}
+	return context.AfterFunc(c.alive, f)
+}
+
+// watchConnection has connectionLost called when the connection the request went by is
+// lost. Nothing is watched over a transport whose connections are not opened anew, and
+// in a layer that ends its transactions then (WithTransactionLayerTerminateOnConnClose).
+func (tx *ClientTx) watchConnection() {
+	c, ok := tx.Connection().(*TCPConnection) // TLS as well
+	if !ok || tx.redial == nil || tx.ctx == nil {
+		return
+	}
+	stop := c.afterLoss(tx.connectionLost)
+	tx.mu.Lock()
+	tx.unwatch = stop
+	over := tx.closed
+	tx.mu.Unlock()
+	if over {
+		stop()
+	}
+}
+
+// noteResponse notes a response as it comes, ahead of the state machine: the connection
+// may be lost right behind it. It is one after which the request is not retransmitted
+// over UDP either: any for an INVITE (RFC 3261 17.1.1.2), a final one for the rest
+// (17.1.2.2).
+func (tx *ClientTx) noteResponse(res *Response) {
+	if res.IsProvisional() && !tx.origin.IsInvite() {
+		return
+	}
+	tx.mu.Lock()
+	tx.answered = true
+	tx.mu.Unlock()
+}
+
+// noteResponse has the transaction know of its response before anything more is read
+// from the connection, its end included.
+func (txl *TransactionLayer) noteResponse(res *Response) {
+	key, err := ClientTxKeyMake(res)
+	if err != nil {
+		return
+	}
+	if tx, ok := txl.getClientTx(key); ok {
+		tx.noteResponse(res)
+	}
+}
+
+// unanswered reports a request that is still waiting for its answer, and whose sender is.
+func (tx *ClientTx) unanswered() bool {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return !tx.answered && !tx.closed && tx.ctx.Err() == nil
+}
+
+// connectionLost sends the request once more, by another connection: the one it went by
+// was lost before any answer.
+//
+// A peer that has restarted, or whose address has moved to another host, answers with a
+// reset what comes by a connection it does not know. The write succeeds then: the kernel
+// takes the request, and the reset comes a round trip later. The request was gone, and
+// nobody sent it again — a reliable transport has no Timer A (RFC 3261 17.1.1.2), — so
+// the transaction waited out its Timer B for a peer that was there all along.
+//
+// The copy carries the same branch: a peer that did get the first one takes it for a
+// retransmission (17.2.3).
+//
+// What happens when that is lost too, or there is no connection to be had, depends on
+// whether the request may go elsewhere. Outside a dialog it may, and the failure is
+// reported (17.1.4, 18.4), once the peer has had the time to come back with a response by
+// a connection of its own (18.2.2). Within a dialog there is one place to go to, and the
+// price of a failure is a live call, or one left hanging at the peer: the request is sent
+// again at the pace of Timer E until the transaction times out, as it would be over UDP.
+func (tx *ClientTx) connectionLost() {
+	to := tx.origin.To()
+	inDialog := to != nil && to.Params.Has("tag")
+	for tx.unanswered() {
+		if tx.repeats > 0 {
+			if !tx.pause(min(T1<<min(tx.repeats-1, 8), T2)) || !tx.unanswered() {
+				return
+			}
+			if !inDialog {
+				tx.transportFailed(errPeerGone)
+				return
+			}
+		}
+		tx.repeats++
+		next, err := tx.redial()
+		switch {
+		case err == nil:
+		case tx.ctx.Err() != nil:
+			return // the sender has left; the response may still come
+		case inDialog && !closedHere(err):
+			continue
+		default:
+			tx.transportFailed(err)
+			return
+		}
+		if !tx.unanswered() {
+			_, _ = next.TryClose()
+			return
+		}
+		if tx.replaceConnection(next) {
+			tx.spinFsm(client_input_timer_a)
+			tx.watchConnection()
+		}
+		return
+	}
+}
+
+// transportFailed ends the transaction with a transport error.
+func (tx *ClientTx) transportFailed(err error) {
+	tx.spinFsmWithError(client_input_transport_err, wrapTransportError(fmt.Errorf("request on a new connection: %w", err)))
+}
+
+// pause waits for d, and returns false if there is nothing to wait for any more.
+func (tx *ClientTx) pause(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-tx.done:
+	case <-tx.ctx.Done():
+	}
+	return false
+}
+
+// closedHere: the connection, or the transport with it, was closed on this side.
+func closedHere(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, ErrTransportClosed)
 }
 
 // writeRequest is the same for a request sent past the transaction layer: the ACK

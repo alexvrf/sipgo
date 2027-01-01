@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,12 +49,28 @@ func newTCPServer(t *testing.T) (addr string, requests chan serverRequest) {
 	return l.Addr().String(), requests
 }
 
+// listenKept listens on a port that stays taken until the end of the test, also
+// while the listener is closed: a peer that "restarts" comes back to its port, and
+// the kernel might have given the number to a neighbour in the meantime. A socket
+// that is bound and does not listen refuses connections, and a listener with
+// SO_REUSEADDR (net.Listen sets it) binds next to it.
+func listenKept(t *testing.T) net.Listener {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	require.NoError(t, syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
+	require.NoError(t, syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	addr, err := syscall.Getsockname(fd)
+	require.NoError(t, err)
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", addr.(*syscall.SockaddrInet4).Port))
+	require.NoError(t, err)
+	return l
+}
+
 func newTCPCaller(t *testing.T, server string) *tcpCaller {
 	t.Helper()
-	c := &tcpCaller{t: t, got: make(chan string, 16)}
-	var err error
-	c.listen, err = net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	c := &tcpCaller{t: t, got: make(chan string, 16), listen: listenKept(t)}
 	conn, err := net.Dial("tcp", server)
 	require.NoError(t, err)
 	c.conn = conn.(*net.TCPConn)

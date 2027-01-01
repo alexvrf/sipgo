@@ -39,12 +39,14 @@ type TransportTCP struct {
 }
 
 func (t *TransportTCP) newConnection(conn net.Conn, refcount int) *TCPConnection {
-	return &TCPConnection{
+	c := &TCPConnection{
 		Conn:         conn,
 		readTimeout:  t.ReadTimeout,
 		writeTimeout: t.WriteTimeout,
 		refcount:     refcount,
 	}
+	c.alive, c.end = context.WithCancel(context.Background())
+	return c
 }
 
 func (t *TransportTCP) init(par *Parser) {
@@ -182,7 +184,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 		if err != nil {
 			// Closed on this side, it says nothing about the peer
 			if !errors.Is(err, net.ErrClosed) {
-				conn.peerGone.Store(true)
+				conn.lost()
 			}
 			if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
 				t.log.Debug("connection was closed", "error", err)
@@ -240,6 +242,7 @@ func (t *TransportTCP) readConnection(conn *TCPConnection, laddr string, raddr s
 		// t.log.Debug().Str("raddr", raddr).Str("data", string(data)).Msg("new message")
 		if err := t.parseStream(par, data, raddr, handler); err != nil {
 			// A framing error leaves no message boundary to resync on, so close the connection.
+			conn.lost()
 			return
 		}
 	}
@@ -273,6 +276,10 @@ type TCPConnection struct {
 	// peerGone is set when reading ends: a transaction that still holds
 	// this connection answers by another one (ServerTx.writeResponse).
 	peerGone atomic.Bool
+	// alive is over once the connection is lost (see lost); nil in one that
+	// was not made by a transport.
+	alive context.Context
+	end   context.CancelFunc
 }
 
 // PeerGone reports that reading the connection has ended by itself: closed by

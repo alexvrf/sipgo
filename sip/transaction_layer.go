@@ -139,6 +139,7 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 	case *Request:
 		go txl.handleRequestBackground(msg)
 	case *Response:
+		txl.noteResponse(msg)
 		go txl.handleResponseBackground(msg)
 	default:
 		txl.log.Error("unsupported message, skip it")
@@ -374,6 +375,9 @@ func (txl *TransactionLayer) clientTxRequest(ctx context.Context, req *Request, 
 	}
 	tx = NewClientTx(key, req, conn, txl.log)
 	tx.redial = txl.tpl.redialRequest(ctx, req)
+	if !txl.terminateOnConnClose {
+		tx.ctx = ctx
+	}
 
 	txl.clientTransactions.items[key] = tx
 	tx.OnTerminate(txl.clientTxTerminate)
