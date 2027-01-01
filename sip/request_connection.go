@@ -60,7 +60,16 @@ func (tx *ClientTx) writeRequest() error {
 	if !tx.replaceConnection(next) {
 		return err // the transaction is over
 	}
+	if tx.inDialog() {
+		return tx.repeat()
+	}
 	return next.WriteMsg(tx.origin)
+}
+
+// inDialog tells a request that has one place to go to: the peer of its dialog.
+func (tx *ClientTx) inDialog() bool {
+	to := tx.origin.To()
+	return to != nil && to.Params.Has("tag")
 }
 
 // redialRequest is how a client transaction gets a connection in place of a dead
@@ -95,8 +104,8 @@ func (c *TCPConnection) afterLoss(f func()) (stop func() bool) {
 // lost. Nothing is watched over a transport whose connections are not opened anew, and
 // in a layer that ends its transactions then (WithTransactionLayerTerminateOnConnClose).
 func (tx *ClientTx) watchConnection() {
-	c, ok := tx.Connection().(*TCPConnection) // TLS as well
-	if !ok || tx.redial == nil || tx.ctx == nil {
+	c := tx.watched()
+	if c == nil {
 		return
 	}
 	stop := c.afterLoss(tx.connectionLost)
@@ -107,6 +116,29 @@ func (tx *ClientTx) watchConnection() {
 	if over {
 		stop()
 	}
+}
+
+// watched returns the connection of the transaction if its loss is watched, or nil.
+func (tx *ClientTx) watched() *TCPConnection {
+	c, ok := tx.Connection().(*TCPConnection) // TLS as well
+	if !ok || tx.redial == nil || tx.ctx == nil {
+		return nil
+	}
+	return c
+}
+
+// repeat sends the request again. One that could not be written to a connection the peer
+// has broken is lost the same way as one written a moment before that, and
+// connectionLost sends it once more. It used to end the transaction: the peer that
+// accepted the new connection and reset it won or lost the race with the write, and a BYE
+// was given up in the middle of the restart it was to outlive.
+func (tx *ClientTx) repeat() error {
+	dead, err := writeRequestTo(tx.Connection(), tx.origin)
+	if c := tx.watched(); dead && c != nil {
+		c.lost()
+		return nil
+	}
+	return err
 }
 
 // noteResponse notes a response as it comes, ahead of the state machine: the connection
@@ -160,8 +192,7 @@ func (tx *ClientTx) unanswered() bool {
 // price of a failure is a live call, or one left hanging at the peer: the request is sent
 // again at the pace of Timer E until the transaction times out, as it would be over UDP.
 func (tx *ClientTx) connectionLost() {
-	to := tx.origin.To()
-	inDialog := to != nil && to.Params.Has("tag")
+	inDialog := tx.inDialog()
 	for tx.unanswered() {
 		if tx.repeats > 0 {
 			if !tx.pause(min(T1<<min(tx.repeats-1, 8), T2)) || !tx.unanswered() {
